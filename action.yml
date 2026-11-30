@@ -1,21 +1,25 @@
 name: "SEP-2640 Skills over MCP Check"
-description: "Lint Agent Skills, verify SHA-256 anti-rug-pull lockfiles, and probe live SEP-2640 MCP servers with SARIF & JUnit output."
+description: "Lint Agent Skills, enforce org security policies, verify SHA-256 anti-rug-pull lockfiles, and probe live SEP-2640 MCP servers (HTTP & stdio) with SARIF & JUnit output."
 author: "@seedfunded"
 branding:
   icon: "shield"
   color: "purple"
 inputs:
   command:
-    description: "Command to run: lint, verify, or probe"
+    description: "Command to run: lint, verify, probe, or pull"
     required: false
     default: "lint"
   target:
     description: "Path to skills directory, lockfile, or MCP server URL"
     required: true
   lockfile:
-    description: "Path to skills-mcp.lock.json (for verify)"
+    description: "Path to skills-mcp.lock.json (for verify or pull)"
     required: false
     default: "skills-mcp.lock.json"
+  policy:
+    description: "Optional path to sep2640.policy.json org security policy"
+    required: false
+    default: ""
   sarif:
     description: "Optional path to write SARIF 2.1.0 report"
     required: false
@@ -37,6 +41,9 @@ runs:
         ARGS="${{ inputs.command }} ${{ inputs.target }}"
         if [ "${{ inputs.command }}" = "verify" ]; then
           ARGS="verify ${{ inputs.target }} --lockfile ${{ inputs.lockfile }} --frozen"
+        fi
+        if [ -n "${{ inputs.policy }}" ]; then
+          ARGS="$ARGS --policy ${{ inputs.policy }}"
         fi
         if [ -n "${{ inputs.sarif }}" ]; then
           ARGS="$ARGS --sarif ${{ inputs.sarif }}"

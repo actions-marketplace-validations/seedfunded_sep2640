@@ -1,11 +1,13 @@
 /**
  * Canonical types for SEP-2640 (io.modelcontextprotocol/skills),
- * Agent Skills specification, anti-rug-pull lockfiles, live wire probing,
- * adversarial chaos testing, and CI diagnostics.
+ * Agent Skills specification, anti-rug-pull lockfiles, dual-era HTTP/stdio
+ * wire probing, adversarial chaos testing, verified pull, org policy gates,
+ * and CI diagnostics.
  */
 
 export const SEP2640_EXTENSION_ID = "io.modelcontextprotocol/skills";
 export const SEP2640_PROTOCOL_REVISION = "2026-07-28";
+export const SEP2640_LEGACY_PROTOCOL_REVISION = "2025-11-25";
 export const SEP2640_MAX_FILES = 512;
 export const SEP2640_MAX_BYTES = 16 * 1024 * 1024; // 16 MiB
 export const AGENT_SKILL_MAX_NAME_LENGTH = 64;
@@ -25,7 +27,8 @@ export type DiagnosticCategory =
   | "links"
   | "security"
   | "wire"
-  | "lockfile";
+  | "lockfile"
+  | "policy";
 
 export interface Diagnostic {
   ruleId: string;
@@ -95,7 +98,7 @@ export interface ReadResourceResult {
 export interface DirectoryEntry {
   uri: string;
   name: string;
-  mimeType: string;
+  mimeType?: string;
 }
 
 export interface ReadResourceDirectoryResult {
@@ -219,6 +222,8 @@ export interface ProbeCheck {
 export interface ProbeReport {
   target: string;
   serverIdentity: string;
+  transport: "http" | "stdio";
+  discoveryMethod?: "server/discover" | "initialize";
   protocolVersion?: string;
   passed: boolean;
   directoryReadDeclared: boolean;
@@ -242,4 +247,40 @@ export interface ScaffoldOptions {
 export interface ScaffoldResult {
   skillDir: string;
   filesCreated: string[];
+}
+
+export interface Sep2640Policy {
+  allowDynamic?: boolean;
+  denyAllowedTools?: string[];
+  maxFiles?: number;
+  maxBytes?: number;
+  maxBodyTokens?: number;
+  maxMetadataTokens?: number;
+  allowNestedSkills?: boolean;
+  allowCrossServerUris?: boolean;
+  requireDirectoryRead?: boolean;
+  requireLicense?: boolean;
+}
+
+export interface PolicyEvaluationReport {
+  passed: boolean;
+  diagnostics: Diagnostic[];
+}
+
+export interface PulledSkillSummary {
+  name: string;
+  uri: string;
+  dir: string;
+  filesWritten: number;
+  bytesWritten: number;
+}
+
+export interface PullSkillsReport {
+  target: string;
+  serverIdentity: string;
+  outDir: string;
+  passed: boolean;
+  skillsPulled: PulledSkillSummary[];
+  diagnostics: Diagnostic[];
+  lintReport?: LintBatchReport;
 }
