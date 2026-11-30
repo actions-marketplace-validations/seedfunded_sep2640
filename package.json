@@ -1,0 +1,95 @@
+{
+  "name": "sep2640",
+  "version": "1.0.0",
+  "description": "Zero-dependency Skills over MCP (SEP-2640) spec linter, SHA-256 anti-rug-pull lockfile, live wire prober, adversarial chaos fixture server, SARIF security auditor, and skill scaffolder.",
+  "keywords": [
+    "mcp",
+    "sep-2640",
+    "sep2640",
+    "skills-over-mcp",
+    "agent-skills",
+    "model-context-protocol",
+    "anthropic",
+    "claude",
+    "claude-code",
+    "linter",
+    "lockfile",
+    "sha256",
+    "security",
+    "sarif",
+    "conformance",
+    "chaos-testing",
+    "scaffolder",
+    "cli",
+    "typescript",
+    "zero-dependencies"
+  ],
+  "homepage": "https://github.com/seedfunded/sep2640#readme",
+  "bugs": {
+    "url": "https://github.com/seedfunded/sep2640/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/seedfunded/sep2640.git"
+  },
+  "license": "MIT",
+  "author": "@seedfunded",
+  "type": "module",
+  "main": "./dist/cjs/index.cjs",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "bin": {
+    "sep2640": "dist/esm/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/esm/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/cjs/index.cjs"
+    },
+    "./lint": {
+      "types": "./dist/esm/lint.d.ts",
+      "import": "./dist/esm/lint.js",
+      "require": "./dist/cjs/index.cjs"
+    },
+    "./lockfile": {
+      "types": "./dist/esm/lockfile.d.ts",
+      "import": "./dist/esm/lockfile.js",
+      "require": "./dist/cjs/index.cjs"
+    },
+    "./probe": {
+      "types": "./dist/esm/probe.d.ts",
+      "import": "./dist/esm/probe.js",
+      "require": "./dist/cjs/index.cjs"
+    },
+    "./chaos": {
+      "types": "./dist/esm/chaos.d.ts",
+      "import": "./dist/esm/chaos.js",
+      "require": "./dist/cjs/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/esm/test/**",
+    "!dist/cjs/test/**",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build:esm": "tsc -p tsconfig.json",
+    "build:cjs": "tsc -p tsconfig.cjs.json && node scripts/fix-cjs.mjs",
+    "build": "npm run build:esm && npm run build:cjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && node --test dist/esm/test/*.test.js",
+    "bench": "npm run build && node scripts/bench.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}
