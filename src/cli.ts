@@ -31,10 +31,10 @@ function printHelp(): void {
 Usage:
   sep2640 lint <dir> [--strict] [--json] [--sarif <file>] [--junit <file>]
   sep2640 manifest <dir> [--out <file>] [--scheme skill] [--ttl 300000] [--cache-scope public]
-  sep2640 lock <dir-or-url> [--out skills-mcp.lock.json] [--server <id>]
-  sep2640 verify <dir-or-url> [--lockfile skills-mcp.lock.json] [--frozen] [--json] [--markdown] [--sarif <file>] [--junit <file>]
+  sep2640 lock <dir-or-url> [--out skills-mcp.lock.json] [--server <id>] [--header "Key: Value"]
+  sep2640 verify <dir-or-url> [--lockfile skills-mcp.lock.json] [--frozen] [--header "Key: Value"] [--json] [--markdown] [--sarif <file>] [--junit <file>]
   sep2640 diff <old.lock.json> <new.lock.json> [--json] [--markdown]
-  sep2640 probe <url> [--double-read] [--json] [--sarif <file>] [--junit <file>]
+  sep2640 probe <url> [--double-read] [--header "Key: Value"] [--json] [--sarif <file>] [--junit <file>]
   sep2640 serve [--port 4050] [--fault <mode>] [--no-directory-read]
   sep2640 init <skill-name> [--dir .] [--template workflow|api-guide|code-review] [--with-server-snippet] [--overwrite]
 
@@ -84,9 +84,16 @@ function isHttpUrl(target: string): boolean {
   return target.startsWith("http://") || target.startsWith("https://");
 }
 
-async function resolveEntries(target: string, serverFlag?: string) {
+function parseHeaderFlag(raw: string | boolean | undefined): Record<string, string> | undefined {
+  if (typeof raw !== "string") return undefined;
+  const idx = raw.indexOf(":");
+  if (idx <= 0) return undefined;
+  return { [raw.slice(0, idx).trim()]: raw.slice(idx + 1).trim() };
+}
+
+async function resolveEntries(target: string, serverFlag?: string, headers?: Record<string, string>) {
   if (isHttpUrl(target)) {
-    const probe = await probeSkillsServer({ url: target, serverIdentity: serverFlag });
+    const probe = await probeSkillsServer({ url: target, serverIdentity: serverFlag, headers });
     return {
       serverIdentity: probe.serverIdentity,
       entries: probe.entries,
@@ -158,7 +165,8 @@ async function main(): Promise<void> {
     const outPath = typeof flags.out === "string" ? flags.out : "skills-mcp.lock.json";
     const { serverIdentity, entries } = await resolveEntries(
       target,
-      typeof flags.server === "string" ? flags.server : undefined
+      typeof flags.server === "string" ? flags.server : undefined,
+      parseHeaderFlag(flags.header)
     );
     const lock = await createLockfileFromEntries(serverIdentity, entries);
     writeLockfile(outPath, lock);
@@ -175,7 +183,8 @@ async function main(): Promise<void> {
     const expected = readLockfile(lockPath);
     const { serverIdentity, entries } = await resolveEntries(
       target,
-      typeof flags.server === "string" ? flags.server : undefined
+      typeof flags.server === "string" ? flags.server : undefined,
+      parseHeaderFlag(flags.header)
     );
     const actual = await createLockfileFromEntries(serverIdentity, entries);
     const diff = diffLockfiles(expected, actual);
@@ -222,14 +231,16 @@ async function main(): Promise<void> {
     }
     const report = await probeSkillsServer({
       url,
+      headers: parseHeaderFlag(flags.header),
       checkRugPullDoubleRead: Boolean(flags["double-read"]),
     });
     writeReports("sep2640-probe", report.diagnostics, flags, report.checks);
     if (flags.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
+      const proto = report.protocolVersion ? `, protocol ${report.protocolVersion}` : "";
       console.log(
-        `[${report.passed ? "PASS" : "FAIL"}] Probed ${report.target} (${report.skillsDiscovered} skills, ${report.durationMs}ms)`
+        `[${report.passed ? "PASS" : "FAIL"}] Probed ${report.target} (${report.skillsDiscovered} skills${proto}, ${report.durationMs}ms)`
       );
       for (const c of report.checks) {
         console.log(`  ${c.passed ? "✓" : "✗"} ${c.name} — ${c.detail}`);

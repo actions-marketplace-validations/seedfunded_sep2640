@@ -102,6 +102,7 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
   const diagnostics: Diagnostic[] = [];
   let reqId = 1;
   let sessionId: string | undefined;
+  let negotiatedProtocolVersion: string | undefined;
 
   async function rpc<T>(method: string, params: Record<string, unknown> = {}): Promise<JsonRpcResponse<T>> {
     const controller = new AbortController();
@@ -113,6 +114,7 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
         ...options.headers,
       };
       if (sessionId) headers["mcp-session-id"] = sessionId;
+      if (negotiatedProtocolVersion) headers["mcp-protocol-version"] = negotiatedProtocolVersion;
 
       const res = await fetch(options.url, {
         method: "POST",
@@ -155,6 +157,7 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
   let capsOk = false;
   try {
     const initRes = await rpc<{
+      protocolVersion?: string;
       capabilities?: {
         resources?: Record<string, unknown>;
         extensions?: Record<string, { directoryRead?: boolean }>;
@@ -162,9 +165,12 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
     }>("initialize", {
       protocolVersion: "2026-07-28",
       capabilities: {},
-      clientInfo: { name: "sep2640-probe", version: "1.0.0" },
+      clientInfo: { name: "sep2640-probe", version: "1.0.1" },
     });
 
+    if (typeof initRes.result?.protocolVersion === "string") {
+      negotiatedProtocolVersion = initRes.result.protocolVersion;
+    }
     const caps = initRes.result?.capabilities;
     const hasResources = Boolean(caps && typeof caps.resources === "object" && caps.resources !== null);
     const ext = caps?.extensions?.[SEP2640_EXTENSION_ID];
@@ -229,12 +235,14 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
   const entries: SkillEntry[] = [];
   let cursor: string | undefined;
   let pageCount = 0;
+  let listFailed = false;
   const maxPages = 50;
 
   while (pageCount < maxPages) {
     pageCount++;
     const listRes = await rpc<ListSkillsResult>("skills/list", cursor ? { cursor } : {});
     if (listRes.error || !listRes.result) {
+      listFailed = true;
       diagnostics.push({
         ruleId: "WIRE005",
         severity: "error",
@@ -265,13 +273,15 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
     }
   }
 
-  checks.push({
-    id: "skills-list",
-    name: "skills/list enumeration",
-    passed: true,
-    severity: "info",
-    detail: `Discovered ${entries.length} skill(s) across ${pageCount} page(s)`,
-  });
+  if (!listFailed) {
+    checks.push({
+      id: "skills-list",
+      name: "skills/list enumeration",
+      passed: true,
+      severity: "info",
+      detail: `Discovered ${entries.length} skill(s) across ${pageCount} page(s)`,
+    });
+  }
 
   const unknownRes = await rpc<GetSkillResult>("skills/get", {
     uri: "skill://__sep2640_nonexistent_probe__/SKILL.md",
@@ -555,6 +565,7 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
   return {
     target: options.url,
     serverIdentity,
+    protocolVersion: negotiatedProtocolVersion,
     passed,
     directoryReadDeclared,
     skillsDiscovered: entries.length,

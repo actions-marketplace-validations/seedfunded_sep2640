@@ -219,6 +219,7 @@ export interface ProbeCheck {
 export interface ProbeReport {
   target: string;
   serverIdentity: string;
+  protocolVersion?: string;
   passed: boolean;
   directoryReadDeclared: boolean;
   skillsDiscovered: number;

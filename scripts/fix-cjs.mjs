@@ -23,3 +23,8 @@ function walk(dir) {
 if (fs.existsSync(cjsDir)) {
   walk(cjsDir);
 }
+
+const cliPath = path.resolve("dist/esm/cli.js");
+if (fs.existsSync(cliPath)) {
+  fs.chmodSync(cliPath, 0o755);
+}
