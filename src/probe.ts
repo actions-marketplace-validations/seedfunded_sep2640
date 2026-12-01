@@ -1,12 +1,16 @@
 /**
- * Live SEP-2640 MCP Wire Prober & Semantic Conformance Validator.
- * Supports BOTH Streamable HTTP and Stdio transports, and auto-negotiates
- * MCP 2026-07-28 stateless (`server/discover` + `_meta` + headers) with
- * automatic fallback to MCP 2025-11-25 stateful (`initialize`).
+ * Live SEP-2640 MCP Wire Prober, Conformance Suite & In-Flight Security Scanner.
+ * Supports BOTH Streamable HTTP and Stdio transports, auto-negotiates MCP
+ * 2026-07-28 stateless (`server/discover`) with 2025-11-25 (`initialize`) fallback,
+ * enforces deep SEP-2640 conformance checks (skills/list vs skills/get parity,
+ * duplicate URIs, unknown resource -32602, directoryRead negative & recursion
+ * checks, SKILL.md text/markdown MIME), and runs zero-disk static security +
+ * token-budget scanning directly on fetched wire bytes.
  */
 
 import { deepEqual, SHA256_DIGEST_REGEX, sha256Digest, utf8ByteLength } from "./crypto.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
+import { scanRemoteSkillInMemory } from "./security.js";
 import {
   createHttpTransport,
   createStdioTransport,
@@ -35,6 +39,7 @@ export interface ProbeOptions {
   headers?: Record<string, string>;
   timeoutMs?: number;
   checkRugPullDoubleRead?: boolean;
+  skipContentSecurityScan?: boolean;
   serverIdentity?: string;
 }
 
@@ -157,7 +162,7 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
         capabilities: {
           extensions: { [SEP2640_EXTENSION_ID]: {} },
         },
-        clientInfo: { name: "sep2640-probe", version: "1.1.0" },
+        clientInfo: { name: "sep2640-probe", version: "1.2.0" },
       });
       if (initRes.error || !initRes.result) {
         throw new Error(initRes.error?.message ?? "Both server/discover and initialize failed");
@@ -204,8 +209,10 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
         : `Via ${discoveryMethod} (${negotiatedProtocolVersion}): missing required resources or skills extension capability`,
     });
 
-    // 2. skills/list (with pagination)
+    // 2. skills/list (with pagination & duplicate URI detection)
     const entries: SkillEntry[] = [];
+    const seenSkillUris = new Set<string>();
+    const seenCursors = new Set<string>();
     let cursor: string | undefined;
     let pageCount = 0;
     let listFailed = false;
@@ -245,9 +252,32 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
       }
 
       const pageSkills = Array.isArray(listRes.result.skills) ? listRes.result.skills : [];
-      entries.push(...pageSkills);
+      for (const s of pageSkills) {
+        if (seenSkillUris.has(s.uri)) {
+          diagnostics.push({
+            ruleId: "WIRE022",
+            severity: "error",
+            category: "wire",
+            message: `Duplicate skill URI "${s.uri}" returned by skills/list.`,
+            file: s.uri,
+          });
+        } else {
+          seenSkillUris.add(s.uri);
+          entries.push(s);
+        }
+      }
 
       if (listRes.result.nextCursor) {
+        if (seenCursors.has(listRes.result.nextCursor)) {
+          diagnostics.push({
+            ruleId: "WIRE022",
+            severity: "error",
+            category: "wire",
+            message: `skills/list returned repeated pagination cursor "${listRes.result.nextCursor}" (infinite loop).`,
+          });
+          break;
+        }
+        seenCursors.add(listRes.result.nextCursor);
         cursor = listRes.result.nextCursor;
       } else {
         break;
@@ -264,34 +294,57 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
       });
     }
 
-    // 3. Unknown URI negative check (-32602)
-    const unknownRes = await transport.request<GetSkillResult>("skills/get", {
-      uri: "skill://__sep2640_nonexistent_probe__/SKILL.md",
-    });
-    const unknownOk = unknownRes.error?.code === -32602;
-    if (!unknownOk) {
+    // 3. Unknown URI negative checks (-32602 for skills/get AND resources/read)
+    const unknownUri = "skill://__sep2640_nonexistent_probe__/SKILL.md";
+    const unknownGetRes = await transport.request<GetSkillResult>("skills/get", { uri: unknownUri });
+    const unknownGetOk = unknownGetRes.error?.code === -32602;
+    if (!unknownGetOk) {
       diagnostics.push({
         ruleId: "WIRE006",
         severity: "error",
         category: "wire",
-        message: `skills/get for unknown URI returned ${unknownRes.error ? `error ${unknownRes.error.code}` : "success"} (MUST return JSON-RPC -32602).`,
+        message: `skills/get for unknown URI returned ${unknownGetRes.error ? `error ${unknownGetRes.error.code}` : "success"} (MUST return JSON-RPC -32602).`,
         specRef: "SEP-2640: Error Handling",
       });
     }
     checks.push({
       id: "unknown-skill-error",
       name: "skills/get unknown URI returns -32602",
-      passed: unknownOk,
-      severity: unknownOk ? "info" : "error",
-      detail: unknownOk
+      passed: unknownGetOk,
+      severity: unknownGetOk ? "info" : "error",
+      detail: unknownGetOk
         ? "Returned JSON-RPC -32602 (Invalid params)"
-        : `Expected -32602, got ${unknownRes.error?.code ?? "200 result"}`,
+        : `Expected -32602, got ${unknownGetRes.error?.code ?? "200 result"}`,
+    });
+
+    const unknownReadRes = await transport.request<ReadResourceResult>("resources/read", {
+      uri: unknownUri,
+    });
+    const unknownReadOk = unknownReadRes.error?.code === -32602;
+    if (!unknownReadOk) {
+      diagnostics.push({
+        ruleId: "WIRE023",
+        severity: "error",
+        category: "wire",
+        message: `resources/read for unknown URI returned ${unknownReadRes.error ? `error ${unknownReadRes.error.code}` : "success"} (MUST return JSON-RPC -32602).`,
+        specRef: "SEP-2640: Error Handling",
+      });
+    }
+    checks.push({
+      id: "unknown-resource-error",
+      name: "resources/read unknown URI returns -32602",
+      passed: unknownReadOk,
+      severity: unknownReadOk ? "info" : "error",
+      detail: unknownReadOk
+        ? "Returned JSON-RPC -32602 (Invalid params)"
+        : `Expected -32602, got ${unknownReadRes.error?.code ?? "200 result"}`,
     });
 
     // 4. Per-skill verification
     for (const entry of entries) {
       const skillLabel = entry.frontmatter?.name ?? entry.uri;
 
+      // 4a. skills/get + parity with skills/list
       const getRes = await transport.request<GetSkillResult>("skills/get", { uri: entry.uri });
       if (getRes.error || !getRes.result?.skill) {
         diagnostics.push({
@@ -308,8 +361,29 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
           diagnostics,
           checks
         );
+        const entryParity = deepEqual(getRes.result.skill, entry);
+        if (!entryParity) {
+          diagnostics.push({
+            ruleId: "WIRE021",
+            severity: "error",
+            category: "wire",
+            message: `skills/get("${entry.uri}") returned a different skill entry than skills/list.`,
+            file: entry.uri,
+            specRef: "SEP-2640: Getting a Skill",
+          });
+        }
+        checks.push({
+          id: `list-get-parity:${skillLabel}`,
+          name: `skills/list & skills/get entry parity (${skillLabel})`,
+          passed: entryParity,
+          severity: entryParity ? "info" : "error",
+          detail: entryParity
+            ? "skills/get matches skills/list entry verbatim"
+            : "Mismatch between skills/list and skills/get entry",
+        });
       }
 
+      // 4b. URI final segment === frontmatter.name
       const uriSegment = extractSkillNameFromUri(entry.uri);
       const fmName = entry.frontmatter?.name;
       const nameMatch = Boolean(uriSegment && fmName && uriSegment === fmName);
@@ -332,6 +406,9 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
           ? `${uriSegment} === ${fmName}`
           : `URI segment=${uriSegment} vs frontmatter.name=${String(fmName)}`,
       });
+
+      let fetchedSkillMdText: string | undefined;
+      const fetchedSupportingTexts: Array<{ uri: string; text: string }> = [];
 
       if (entry.resources === "dynamic") {
         diagnostics.push({
@@ -424,6 +501,17 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
             continue;
           }
 
+          if (resItem.uri === entry.uri && content.mimeType && content.mimeType !== "text/markdown") {
+            diagnostics.push({
+              ruleId: "WIRE028",
+              severity: "warning",
+              category: "wire",
+              message: `SKILL.md returned mimeType="${content.mimeType}" (SHOULD be "text/markdown").`,
+              file: resItem.uri,
+              specRef: "SEP-2640: Resource Metadata",
+            });
+          }
+
           const rawBytes =
             typeof content.text === "string"
               ? new TextEncoder().encode(content.text)
@@ -459,6 +547,7 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
           }
 
           if (resItem.uri === entry.uri && typeof content.text === "string") {
+            fetchedSkillMdText = content.text;
             const parsedFm = parseSkillFrontmatter(content.text);
             if (!parsedFm.ok || !deepEqual(parsedFm.frontmatter, entry.frontmatter)) {
               allFilesVerified = false;
@@ -471,6 +560,8 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
                 specRef: "SEP-2640: Integrity and Verification",
               });
             }
+          } else if (typeof content.text === "string") {
+            fetchedSupportingTexts.push({ uri: resItem.uri, text: content.text });
           }
 
           if (options.checkRugPullDoubleRead && resItem.uri === entry.uri) {
@@ -509,7 +600,24 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
         });
       }
 
-      // 4e. directoryRead check when declared
+      // 4d. In-flight zero-disk security & token-budget scan on fetched wire content
+      if (!options.skipContentSecurityScan) {
+        const secDiags = scanRemoteSkillInMemory(entry, fetchedSkillMdText, fetchedSupportingTexts);
+        diagnostics.push(...secDiags);
+        const secErrors = secDiags.filter((d) => d.severity === "error").length;
+        checks.push({
+          id: `remote-security:${skillLabel}`,
+          name: `In-flight content security scan (${skillLabel})`,
+          passed: secErrors === 0,
+          severity: secErrors === 0 ? "info" : "error",
+          detail:
+            secDiags.length === 0
+              ? "No hidden Unicode, broad allowed-tools, cross-server URIs, or nested SKILL.md issues"
+              : `${secErrors} error(s), ${secDiags.length - secErrors} warning(s)`,
+        });
+      }
+
+      // 4e. directoryRead conformance & negative edge-case checks when declared
       if (directoryReadDeclared && entry.uri.endsWith("/SKILL.md")) {
         const rootDirUri = entry.uri.slice(0, -"/SKILL.md".length);
         const dirRes = await transport.request<ReadResourceDirectoryResult>(
@@ -538,6 +646,27 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
               });
             }
           }
+
+          // Descend into first inode/directory child to verify nested directory reading
+          const firstSubdir = (dirRes.result.resources ?? []).find(
+            (c) => c.mimeType === "inode/directory" && !c.uri.endsWith("/")
+          );
+          if (firstSubdir) {
+            const subRes = await transport.request<ReadResourceDirectoryResult>(
+              "resources/directory/read",
+              { uri: firstSubdir.uri }
+            );
+            if (subRes.error || !subRes.result || !Array.isArray(subRes.result.resources)) {
+              dirOk = false;
+              diagnostics.push({
+                ruleId: "WIRE027",
+                severity: "error",
+                category: "wire",
+                message: `resources/directory/read failed on child directory "${firstSubdir.uri}": ${subRes.error?.message ?? "missing resources"}`,
+                file: firstSubdir.uri,
+              });
+            }
+          }
         } else {
           diagnostics.push({
             ruleId: "WIRE020",
@@ -547,14 +676,63 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
             file: rootDirUri,
           });
         }
+
+        // Negative directoryRead checks: trailing slash, file URI, invalid cursor -> all MUST return -32602
+        const slashRes = await transport.request<ReadResourceDirectoryResult>(
+          "resources/directory/read",
+          { uri: `${rootDirUri}/` }
+        );
+        if (slashRes.error?.code !== -32602) {
+          dirOk = false;
+          diagnostics.push({
+            ruleId: "WIRE024",
+            severity: "error",
+            category: "wire",
+            message: `resources/directory/read with trailing slash ("${rootDirUri}/") MUST return -32602 (got ${slashRes.error?.code ?? "success"}).`,
+            file: `${rootDirUri}/`,
+            specRef: "SEP-2640: Reading Directories",
+          });
+        }
+
+        const fileUriRes = await transport.request<ReadResourceDirectoryResult>(
+          "resources/directory/read",
+          { uri: entry.uri }
+        );
+        if (fileUriRes.error?.code !== -32602) {
+          dirOk = false;
+          diagnostics.push({
+            ruleId: "WIRE025",
+            severity: "error",
+            category: "wire",
+            message: `resources/directory/read on non-directory file URI ("${entry.uri}") MUST return -32602 (got ${fileUriRes.error?.code ?? "success"}).`,
+            file: entry.uri,
+            specRef: "SEP-2640: Reading Directories",
+          });
+        }
+
+        const badCursorRes = await transport.request<ReadResourceDirectoryResult>(
+          "resources/directory/read",
+          { uri: rootDirUri, cursor: "__sep2640_invalid_cursor__" }
+        );
+        if (badCursorRes.error?.code !== -32602) {
+          diagnostics.push({
+            ruleId: "WIRE026",
+            severity: "warning",
+            category: "wire",
+            message: `resources/directory/read with invalid cursor did not return -32602 (got ${badCursorRes.error?.code ?? "success"}).`,
+            file: rootDirUri,
+            specRef: "SEP-2640: Reading Directories",
+          });
+        }
+
         checks.push({
           id: `directory-read:${skillLabel}`,
-          name: `resources/directory/read (${skillLabel})`,
+          name: `resources/directory/read & negative edge cases (${skillLabel})`,
           passed: dirOk,
           severity: dirOk ? "info" : "error",
           detail: dirOk
-            ? `Listed ${dirRes.result?.resources?.length ?? 0} direct child(ren) with valid URIs & cache hints`
-            : `Directory read failed or returned invalid entries for ${rootDirUri}`,
+            ? `Listed ${dirRes.result?.resources?.length ?? 0} direct child(ren), verified subdirectory descent and -32602 on trailing-slash/file URIs`
+            : `Directory read failed conformance or negative URI checks for ${rootDirUri}`,
         });
       }
     }

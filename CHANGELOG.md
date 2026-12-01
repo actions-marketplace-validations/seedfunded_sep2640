@@ -2,6 +2,14 @@
 
 All notable changes to `sep2640` will be documented in this file.
 
+## [1.2.0] - 2026-12-01
+
+### Added
+- **Multi-Server MCP Fleet Auditor & Unified Lockfile (`sep2640 audit --config .mcp.json`):** Parses Claude Code (`.mcp.json`), Claude Desktop (`claude_desktop_config.json`), Cursor, and VS Code (`.vscode/mcp.json`) configs with safe `${ENV_VAR}` expansion; probes all configured HTTP and stdio servers concurrently; detects cross-server skill name collisions (`FLEET001`), aggregates total startup metadata token budget (`FLEET002`), and supports unified multi-server `--lock` / `--verify` against `skills-mcp.lock.json`.
+- **In-Flight Zero-Disk Remote Security Scanner (`src/security.ts`, `src/probe.ts`):** Runs static security (`SEC001` hidden Unicode/BiDi, `SEC002` broad `allowed-tools`, `SEC003` cross-server URIs, `SEC004` nested `SKILL.md`) and progressive-disclosure token budget checks directly on fetched wire bytes during `probe` without touching disk.
+- **Deep SEP-2640 Conformance Parity in `probe`:** Added `skills/list` vs. `skills/get` entry parity (`WIRE021`), duplicate URI / pagination loop detection (`WIRE022`), `resources/read` unknown URI `-32602` (`WIRE023`), `resources/directory/read` negative & recursive descent checks (`WIRE024`–`WIRE027`), and `SKILL.md` `text/markdown` MIME check (`WIRE028`).
+- **Safe Deterministic Auto-Fixer (`sep2640 lint --fix`):** Strips UTF-8 BOM and invisible Unicode/BiDi characters, normalizes CRLF to LF, ensures trailing newlines (preventing cross-OS SHA-256 drift), and quotes non-string `metadata` frontmatter values.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added

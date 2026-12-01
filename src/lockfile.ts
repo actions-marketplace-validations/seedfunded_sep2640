@@ -7,7 +7,7 @@
 
 import fs from "node:fs";
 import { canonicalObjectDigest } from "./crypto.js";
-import { parseAllowedTools } from "./lint.js";
+import { parseAllowedTools } from "./security.js";
 import { SEP2640_EXTENSION_ID, SEP2640_PROTOCOL_REVISION } from "./types.js";
 import type {
   Diagnostic,

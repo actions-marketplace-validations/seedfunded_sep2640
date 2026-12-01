@@ -9,6 +9,12 @@ import path from "node:path";
 import { parseSkillFrontmatter } from "./frontmatter.js";
 import { discoverSkillDirectories } from "./manifest.js";
 import {
+  BROAD_TOOL_PATTERNS,
+  estimateTokens,
+  HIDDEN_UNICODE_REGEX,
+  parseAllowedTools,
+} from "./security.js";
+import {
   AGENT_SKILL_MAX_COMPATIBILITY_LENGTH,
   AGENT_SKILL_MAX_DESCRIPTION_LENGTH,
   AGENT_SKILL_MAX_NAME_LENGTH,
@@ -25,25 +31,10 @@ import {
 
 const IGNORED_NAMES = new Set([".DS_Store", "Thumbs.db", ".git", "node_modules"]);
 const SKILL_NAME_REGEX = /^[\p{Ll}\p{Nd}]+(?:-[\p{Ll}\p{Nd}]+)*$/u;
-const HIDDEN_UNICODE_REGEX = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
-
-const BROAD_TOOL_PATTERNS = [
-  /^\*$/,
-  /^Bash$/i,
-  /^Bash\(\*\)$/i,
-  /^Shell\(\*\)$/i,
-  /^Write\(\*\)$/i,
-];
 
 export interface LintOptions {
   strict?: boolean;
   includeHidden?: boolean;
-}
-
-export function estimateTokens(text: string): number {
-  const trimmed = text.trim();
-  if (!trimmed) return 0;
-  return Math.ceil(trimmed.length / 4);
 }
 
 function extractRelativeReferences(markdown: string): { ref: string; line: number }[] {
@@ -101,13 +92,7 @@ function extractCrossServerUris(markdown: string, ownName: string): { uri: strin
   return found;
 }
 
-export function parseAllowedTools(raw: unknown): string[] {
-  if (typeof raw !== "string") return [];
-  return raw
-    .trim()
-    .split(/\s+/)
-    .filter((t) => t.length > 0);
-}
+
 
 export function lintSkillDirectory(
   skillDir: string,
@@ -672,5 +657,156 @@ export function lintPath(targetPath: string, options: LintOptions = {}): LintBat
     warningCount,
     infoCount,
     skills,
+  };
+}
+
+export interface AutoFixChange {
+  file: string;
+  fixes: string[];
+}
+
+export interface AutoFixReport {
+  target: string;
+  filesModified: number;
+  changes: AutoFixChange[];
+}
+
+const FIXABLE_TEXT_EXTS = new Set([
+  ".md",
+  ".mdx",
+  ".txt",
+  ".sh",
+  ".bash",
+  ".py",
+  ".js",
+  ".ts",
+  ".mjs",
+  ".cjs",
+  ".yaml",
+  ".yml",
+  ".json",
+]);
+
+function quoteNonStringMetadataInFrontmatter(content: string): { text: string; changed: boolean } {
+  const lines = content.split("\n");
+  if (lines[0]?.trim() !== "---") return { text: content, changed: false };
+  let closingIdx = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i]!.trim() === "---" || lines[i]!.trim() === "...") {
+      closingIdx = i;
+      break;
+    }
+  }
+  if (closingIdx === -1) return { text: content, changed: false };
+
+  let changed = false;
+  let inMetadata = false;
+  for (let i = 1; i < closingIdx; i++) {
+    const line = lines[i]!;
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      inMetadata = /^metadata\s*:\s*$/.test(line.trim());
+      continue;
+    }
+    if (inMetadata && indent > 0) {
+      const m = /^(\s+[^:#\s][^:]*:\s*)(true|false|-?(?:0|[1-9]\d*)(?:\.\d+)?)(\s*(?:#.*)?)$/.exec(
+        line
+      );
+      if (m) {
+        lines[i] = `${m[1]}"${m[2]}"${m[3]}`;
+        changed = true;
+      }
+    }
+  }
+
+  return { text: lines.join("\n"), changed };
+}
+
+export function fixSkillDirectory(skillDir: string): AutoFixReport {
+  const realRoot = fs.realpathSync(path.resolve(skillDir));
+  const changes: AutoFixChange[] = [];
+
+  function walk(currentDir: string, relDir: string): void {
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+    for (const dirent of entries) {
+      if (IGNORED_NAMES.has(dirent.name) || dirent.name.startsWith(".")) continue;
+      const absPath = path.join(currentDir, dirent.name);
+      const relPath = relDir ? `${relDir}/${dirent.name}` : dirent.name;
+      let realPath: string;
+      try {
+        realPath = fs.realpathSync(absPath);
+      } catch {
+        continue;
+      }
+      if (realPath !== realRoot && !realPath.startsWith(realRoot + path.sep)) continue;
+      const stat = fs.statSync(realPath);
+      if (stat.isDirectory()) {
+        walk(realPath, relPath);
+      } else if (stat.isFile()) {
+        const ext = path.extname(dirent.name).toLowerCase();
+        if (!FIXABLE_TEXT_EXTS.has(ext) || stat.size > 2 * 1024 * 1024) continue;
+
+        const original = fs.readFileSync(realPath, "utf8");
+        let next = original;
+        const fixes: string[] = [];
+
+        if (next.startsWith("\uFEFF")) {
+          next = next.slice(1);
+          fixes.push("stripped UTF-8 BOM");
+        }
+        if (next.includes("\r\n")) {
+          next = next.replace(/\r\n/g, "\n");
+          fixes.push("normalized CRLF to LF");
+        }
+        HIDDEN_UNICODE_REGEX.lastIndex = 0;
+        if (HIDDEN_UNICODE_REGEX.test(next)) {
+          next = next.replace(HIDDEN_UNICODE_REGEX, "");
+          fixes.push("removed invisible Unicode/BiDi characters");
+        }
+        if (relPath === "SKILL.md") {
+          const quoted = quoteNonStringMetadataInFrontmatter(next);
+          if (quoted.changed) {
+            next = quoted.text;
+            fixes.push("quoted non-string frontmatter metadata values");
+          }
+        }
+        if (next.length > 0 && !next.endsWith("\n")) {
+          next += "\n";
+          fixes.push("added trailing newline");
+        }
+
+        if (next !== original) {
+          fs.writeFileSync(realPath, next, "utf8");
+          changes.push({ file: relPath, fixes });
+        }
+      }
+    }
+  }
+
+  walk(realRoot, "");
+
+  return {
+    target: realRoot,
+    filesModified: changes.length,
+    changes,
+  };
+}
+
+export function fixPath(targetPath: string): AutoFixReport {
+  const dirs = discoverSkillDirectories(targetPath);
+  const allChanges: AutoFixChange[] = [];
+  for (const dir of dirs) {
+    const res = fixSkillDirectory(dir);
+    const prefix = dirs.length > 1 ? `${path.basename(dir)}/` : "";
+    for (const c of res.changes) {
+      allChanges.push({ file: `${prefix}${c.file}`, fixes: c.fixes });
+    }
+  }
+  return {
+    target: path.resolve(targetPath),
+    filesModified: allChanges.length,
+    changes: allChanges,
   };
 }

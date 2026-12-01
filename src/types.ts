@@ -28,7 +28,8 @@ export type DiagnosticCategory =
   | "security"
   | "wire"
   | "lockfile"
-  | "policy";
+  | "policy"
+  | "fleet";
 
 export interface Diagnostic {
   ruleId: string;

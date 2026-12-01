@@ -6,7 +6,7 @@
  */
 
 import fs from "node:fs";
-import { parseAllowedTools } from "./lint.js";
+import { parseAllowedTools } from "./security.js";
 import type {
   Diagnostic,
   LintBatchReport,

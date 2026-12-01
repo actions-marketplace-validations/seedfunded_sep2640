@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
- * sep2640 CLI — Skills over MCP (SEP-2640) Spec Linter, SHA-256 Lockfile,
- * Dual-Era HTTP/Stdio Wire Prober, Verified Pull, Org Policy Gate,
+ * sep2640 CLI — Skills over MCP (SEP-2640) Spec Linter, Auto-Fixer, SHA-256 Lockfile,
+ * Dual-Era HTTP/Stdio Wire Prober, Fleet Config Auditor, Verified Pull, Org Policy Gate,
  * Local/Chaos Skill Server, and Scaffolder.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { ALL_CHAOS_FAULTS, startChaosSkillsServer, startStdioSkillsServer } from "./chaos.js";
-import { lintPath } from "./lint.js";
+import { auditMcpFleet, formatFleetAuditMarkdown } from "./fleet.js";
+import { fixPath, lintPath } from "./lint.js";
 import {
   createLockfileFromEntries,
   diffLockfiles,
@@ -29,15 +30,16 @@ import { scaffoldSkill } from "./scaffold.js";
 import type { ChaosFaultMode, Diagnostic } from "./types.js";
 
 function printHelp(): void {
-  console.log(`sep2640 — Skills over MCP (SEP-2640) Linter, Lockfile, Prober, Pull, Policy & Server
+  console.log(`sep2640 — Skills over MCP (SEP-2640) Linter, Lockfile, Prober, Fleet Auditor, Pull, Policy & Server
 
 Usage:
-  sep2640 lint <dir> [--strict] [--policy <file>] [--json] [--sarif <file>] [--junit <file>]
+  sep2640 lint <dir> [--fix] [--strict] [--policy <file>] [--json] [--sarif <file>] [--junit <file>]
   sep2640 manifest <dir> [--out <file>] [--scheme skill] [--ttl 300000] [--cache-scope public]
   sep2640 lock <dir|url> | --stdio "<cmd>" [--out skills-mcp.lock.json] [--server <id>] [--header "Key: Value"]
   sep2640 verify <dir|url> | --stdio "<cmd>" [--lockfile skills-mcp.lock.json] [--frozen] [--header "Key: Value"] [--json] [--markdown] [--sarif <file>] [--junit <file>]
   sep2640 diff <old.lock.json> <new.lock.json> [--json] [--markdown]
   sep2640 probe <url> | --stdio "<cmd>" [--double-read] [--policy <file>] [--header "Key: Value"] [--json] [--sarif <file>] [--junit <file>]
+  sep2640 audit --config <.mcp.json> [--lock <file>] [--verify <file>] [--policy <file>] [--fail-on-collision] [--max-meta-tokens 2000] [--double-read] [--json] [--markdown] [--sarif <file>] [--junit <file>]
   sep2640 pull <url> | --stdio "<cmd>" --out <dir> [--lockfile <file>] [--policy <file>] [--header "Key: Value"] [--json] [--sarif <file>]
   sep2640 serve [--dir <skills-dir>] [--port 4050 | --stdio] [--fault <mode>] [--no-directory-read]
   sep2640 init <skill-name> [--dir .] [--template workflow|api-guide|code-review] [--with-server-snippet] [--overwrite]
@@ -77,7 +79,7 @@ function writeReports(
   checks?: { id: string; name: string; passed: boolean; severity: Diagnostic["severity"]; detail: string }[]
 ): void {
   if (typeof flags.sarif === "string") {
-    fs.writeFileSync(flags.sarif, JSON.stringify(toSarif(diagnostics, "1.1.0"), null, 2) + "\n", "utf8");
+    fs.writeFileSync(flags.sarif, JSON.stringify(toSarif(diagnostics, "1.2.0"), null, 2) + "\n", "utf8");
   }
   if (typeof flags.junit === "string") {
     fs.writeFileSync(flags.junit, diagnosticsToJunitXml(suiteName, diagnostics, checks), "utf8");
@@ -134,6 +136,16 @@ async function main(): Promise<void> {
 
   if (command === "lint") {
     const target = positionals[0] ?? ".";
+    if (flags.fix) {
+      const fixRes = fixPath(target);
+      if (!flags.json && fixRes.filesModified > 0) {
+        console.log(`Auto-fixed ${fixRes.filesModified} file(s):`);
+        for (const c of fixRes.changes) {
+          console.log(`  ✎ ${c.file}: ${c.fixes.join(", ")}`);
+        }
+      }
+    }
+
     const report = lintPath(target, { strict: Boolean(flags.strict) });
     const allDiags = report.skills.flatMap((s) => s.diagnostics);
     let passed = report.valid;
@@ -165,6 +177,57 @@ async function main(): Promise<void> {
       );
     }
     process.exit(passed ? 0 : 1);
+  }
+
+  if (command === "audit") {
+    const configPath =
+      typeof flags.config === "string"
+        ? flags.config
+        : positionals[0];
+    if (!configPath) {
+      console.error("Usage: sep2640 audit --config <.mcp.json>");
+      process.exit(2);
+    }
+
+    const report = await auditMcpFleet({
+      configPath,
+      policy: typeof flags.policy === "string" ? loadPolicy(flags.policy) : undefined,
+      lockfileOut: typeof flags.lock === "string" ? flags.lock : undefined,
+      verifyLockfilePath: typeof flags.verify === "string" ? flags.verify : undefined,
+      failOnCollision: Boolean(flags["fail-on-collision"]),
+      maxFleetMetadataTokens:
+        typeof flags["max-meta-tokens"] === "string" ? Number(flags["max-meta-tokens"]) : 2000,
+      checkRugPullDoubleRead: Boolean(flags["double-read"]),
+    });
+
+    writeReports("sep2640-audit", report.diagnostics, flags);
+
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else if (flags.markdown) {
+      process.stdout.write(formatFleetAuditMarkdown(report));
+    } else {
+      console.log(
+        `[${report.passed ? "PASS" : "FAIL"}] Audited ${report.serversChecked} MCP server(s) from ${report.source} (${report.serversWithSkills} with skills, ${report.totalSkills} skills, ~${report.totalMetadataTokens} startup meta tokens, ${report.collisions.length} collision(s), ${report.durationMs}ms)`
+      );
+      for (const s of report.servers) {
+        const tag = !s.reachable
+          ? "UNREACHABLE"
+          : !s.skillsEnabled
+            ? "NO SKILLS"
+            : s.passed
+              ? "PASS"
+              : "FAIL";
+        console.log(
+          `  [${tag}] ${s.name} (${s.transport}) — ${s.skillsCount} skill(s), ~${s.metadataTokens} meta tokens, directoryRead=${s.directoryReadDeclared}`
+        );
+      }
+      if (report.diagnostics.length > 0) {
+        console.log("\nDiagnostics:");
+        console.log(formatDiagnosticsTerminal(report.diagnostics));
+      }
+    }
+    process.exit(report.passed ? 0 : 1);
   }
 
   if (command === "manifest") {

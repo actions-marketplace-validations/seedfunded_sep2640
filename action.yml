@@ -6,11 +6,11 @@ branding:
   color: "purple"
 inputs:
   command:
-    description: "Command to run: lint, verify, probe, or pull"
+    description: "Command to run: lint, verify, probe, audit, or pull"
     required: false
     default: "lint"
   target:
-    description: "Path to skills directory, lockfile, or MCP server URL"
+    description: "Path to skills directory, lockfile, .mcp.json config, or MCP server URL"
     required: true
   lockfile:
     description: "Path to skills-mcp.lock.json (for verify or pull)"

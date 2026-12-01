@@ -1,16 +1,16 @@
 # sep2640
 
-Zero-dependency **Skills over MCP (SEP-2640 / `io.modelcontextprotocol/skills`)** semantic spec linter, SHA-256 anti-rug-pull lockfile, dual-era HTTP/stdio wire prober, verified remote skill puller, org security policy gate, local/chaos skill server, SARIF 2.1.0 auditor, and scaffolder.
+Zero-dependency **Skills over MCP (SEP-2640 / `io.modelcontextprotocol/skills`)** semantic spec linter, auto-fixer, SHA-256 anti-rug-pull lockfile, dual-era HTTP/stdio wire prober, multi-server `.mcp.json` fleet auditor, verified remote skill puller, org security policy gate, local/chaos skill server, SARIF 2.1.0 auditor, and scaffolder.
 
 Built strictly on Web Crypto (`crypto.subtle`) and Node built-ins — **0 runtime dependencies**, strict TypeScript, dual ESM + CommonJS, running on **Node 20+**.
 
 ## Why `sep2640`?
 
-1. **Enforces what JSON Schema cannot:** Validates SHA-256 digest integrity, raw byte `size`, URI-segment vs. `frontmatter.name` agreement, `resultType: "complete"`, required `ttlMs` / `cacheScope` cache hints, and the 512-file / 16 MiB SEP-2640 limits.
-2. **Dual-era HTTP + Stdio transport:** Auto-negotiates MCP `2026-07-28` stateless (`server/discover` + `_meta` + headers) and falls back seamlessly to `2025-11-25` (`initialize`) over both Streamable HTTP and `--stdio`.
-3. **Closes SEP-2640 unsigned-digest trust gap:** Pins `(serverIdentity, skillUri)`, per-file SHA-256 digests, raw byte sizes, frontmatter hash, and `allowed-tools` in `skills-mcp.lock.json` to catch silent remote rug-pulls, `"dynamic"` downgrades, and permission escalations in CI.
-4. **Verified pull & org policy gates:** `pull` verifies every byte, digest, and frontmatter field in memory before writing to disk; `--policy` enforces org security rules (`allowDynamic`, `denyAllowedTools`, `requireDirectoryRead`, custom limits) with SARIF 2.1.0 & JUnit XML output.
-5. **Serve local skills or adversarial chaos fixtures:** `serve --dir ./skills` exposes any local skills folder over HTTP or stdio in 1 command, or injects 10 deterministic spec-violation faults (`digest-mismatch`, `size-lie`, `frontmatter-spoof`, `rug-pull-on-second-read`, etc.).
+1. **Enforces what JSON Schema cannot:** Validates SHA-256 digest integrity, raw byte `size`, URI-segment vs. `frontmatter.name` agreement, `skills/list` vs. `skills/get` parity, `resultType: "complete"`, required `ttlMs` / `cacheScope` cache hints, `resources/directory/read` negative & recursive descent rules, and the 512-file / 16 MiB SEP-2640 limits.
+2. **Multi-server MCP fleet auditing (`audit --config .mcp.json`):** Parses Claude Code (`.mcp.json`), Claude Desktop, Cursor, and VS Code (`.vscode/mcp.json`) configs; probes all HTTP & stdio servers concurrently; flags cross-server skill name collisions (`FLEET001`), totals startup metadata token cost (`FLEET002`), and pins/verifies a unified multi-server lockfile.
+3. **In-flight zero-disk remote security scanning:** `probe` audits fetched wire bytes in memory for invisible Unicode/BiDi prompt injection (`SEC001`), overly broad `allowed-tools` (`SEC002`), cross-server URIs (`SEC003`), nested `SKILL.md` traps (`SEC004`), and token budgets.
+4. **Closes SEP-2640 unsigned-digest trust gap:** Pins `(serverIdentity, skillUri)`, per-file SHA-256 digests, raw byte sizes, frontmatter hash, and `allowed-tools` in `skills-mcp.lock.json` to catch silent remote rug-pulls, `"dynamic"` downgrades, and permission escalations in CI.
+5. **Serve local skills, pull safely, auto-fix & chaos test:** `serve --dir ./skills` exposes any local skills folder over HTTP or stdio; `lint --fix` repairs BOM, CRLF, hidden Unicode, trailing newlines, and unquoted metadata; `serve --fault` injects 10 deterministic spec-violation faults.
 
 ## Install
 
@@ -27,11 +27,12 @@ npx sep2640 --help
 ## CLI Usage (`npx sep2640`)
 
 ```bash
-# Scaffold a spec-compliant Agent Skill
-npx sep2640 init code-review --template code-review --with-server-snippet
+# Audit every MCP server in .mcp.json / .vscode/mcp.json (collisions, token cost, unified lockfile)
+npx sep2640 audit --config .mcp.json --lock skills-mcp.lock.json --markdown
+npx sep2640 audit --config .mcp.json --verify skills-mcp.lock.json --fail-on-collision --sarif fleet.sarif
 
-# Lint local skills with org policy & SARIF 2.1.0 output
-npx sep2640 lint ./skills --strict --policy sep2640.policy.json --sarif sep2640.sarif
+# Lint & auto-fix local skills with org policy & SARIF 2.1.0 output
+npx sep2640 lint ./skills --fix --strict --policy sep2640.policy.json --sarif sep2640.sarif
 
 # Serve any local skills folder over SEP-2640 (HTTP or stdio)
 npx sep2640 serve --dir ./skills --port 4050
@@ -43,10 +44,6 @@ npx sep2640 probe --stdio "node my-mcp-server.js" --double-read
 
 # Pull remote skills safely (verified in memory before disk write + security lint)
 npx sep2640 pull http://127.0.0.1:4050/mcp --out ./audited-skills --lockfile skills-mcp.lock.json
-
-# Pin & verify anti-rug-pull lockfile in CI
-npx sep2640 lock http://127.0.0.1:4050/mcp --out skills-mcp.lock.json
-npx sep2640 verify http://127.0.0.1:4050/mcp --lockfile skills-mcp.lock.json --frozen --markdown
 
 # Start an adversarial chaos fixture server for host/client conformance testing
 npx sep2640 serve --port 4050 --fault rug-pull-on-second-read
@@ -71,10 +68,10 @@ Measured with `npm run bench` (Node v26.13.1, Apple M5):
 
 | Operation | Throughput | Latency |
 | :--- | :--- | :--- |
-| **lintSkillDirectory (full static + security)** | 9,851 ops/s | 0.102 ms/op |
-| **buildListSkillsManifest (Web Crypto SHA-256)** | 6,890 ops/s | 0.145 ms/op |
-| **diffLockfiles (frozen verify)** | 2,873,408 ops/s | 0.000 ms/op |
-| **probeSkillsServer (live HTTP + double-read)** | 1,308 ops/s | 0.765 ms/op |
+| **lintSkillDirectory (full static + security)** | 9,475 ops/s | 0.106 ms/op |
+| **buildListSkillsManifest (Web Crypto SHA-256)** | 6,897 ops/s | 0.145 ms/op |
+| **diffLockfiles (frozen verify)** | 2,914,036 ops/s | 0.000 ms/op |
+| **probeSkillsServer (live HTTP + conformance + in-flight scan)** | 926 ops/s | 1.080 ms/op |
 
 ## License
 
