@@ -1,5 +1,5 @@
 name: "SEP-2640 Skills over MCP Check"
-description: "Lint Agent Skills, enforce org security policies, verify SHA-256 anti-rug-pull lockfiles, and probe live SEP-2640 MCP servers (HTTP & stdio) with SARIF & JUnit output."
+description: "Lint Agent Skills, verify SHA-256 lockfiles, audit .mcp.json fleets, and probe SEP-2640 MCP servers."
 author: "@seedfunded"
 branding:
   icon: "shield"
