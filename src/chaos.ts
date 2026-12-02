@@ -7,12 +7,14 @@
  *  - Both Streamable HTTP (`startChaosSkillsServer`) AND Stdio NDJSON (`startStdioSkillsServer`)
  */
 
+import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import readline from "node:readline";
 import { sha256Digest, utf8ByteLength } from "./crypto.js";
 import { buildSkillBundle, discoverSkillDirectories, type CompiledSkillBundle } from "./manifest.js";
 import {
+  SEP2640_CLI_VERSION,
   SEP2640_EXTENSION_ID,
   SEP2640_MAX_FILES,
   SEP2640_PROTOCOL_REVISION,
@@ -39,6 +41,7 @@ export interface ChaosServerOptions {
   port?: number;
   host?: string;
   dir?: string;
+  watch?: boolean;
   fault?: ChaosFaultMode;
   directoryRead?: boolean;
   legacyInitializeOnly?: boolean;
@@ -48,6 +51,7 @@ export interface RunningChaosServer {
   url: string;
   port: number;
   fault: ChaosFaultMode;
+  reload?: () => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -117,19 +121,31 @@ async function createSkillsRpcHandler(options: ChaosServerOptions) {
   const localFileMap = new Map<string, { bytes: Uint8Array; mimeType: string }>();
   const localDirMap = new Map<string, DirectoryEntry[]>();
 
-  if (options.dir) {
+  async function reloadLocalDir(): Promise<void> {
+    if (!options.dir) return;
     const dirs = discoverSkillDirectories(options.dir);
-    localBundles = [];
+    const nextBundles: CompiledSkillBundle[] = [];
+    const nextFileMap = new Map<string, { bytes: Uint8Array; mimeType: string }>();
+    const nextDirMap = new Map<string, DirectoryEntry[]>();
     for (const d of dirs) {
       const bundle = await buildSkillBundle(d);
-      localBundles.push(bundle);
+      nextBundles.push(bundle);
       for (const [uri, info] of bundle.files) {
-        localFileMap.set(uri, { bytes: info.bytes, mimeType: info.mimeType });
+        nextFileMap.set(uri, { bytes: info.bytes, mimeType: info.mimeType });
       }
       for (const [dirUri, children] of bundle.directories) {
-        localDirMap.set(dirUri, children);
+        nextDirMap.set(dirUri, children);
       }
     }
+    localBundles = nextBundles;
+    localFileMap.clear();
+    for (const [k, v] of nextFileMap) localFileMap.set(k, v);
+    localDirMap.clear();
+    for (const [k, v] of nextDirMap) localDirMap.set(k, v);
+  }
+
+  if (options.dir) {
+    await reloadLocalDir();
   }
 
   // Built-in reference fixture (used when `options.dir` is omitted)
@@ -230,7 +246,7 @@ async function createSkillsRpcHandler(options: ChaosServerOptions) {
     return { ...payload, ttlMs: 300_000, cacheScope: "public" };
   }
 
-  return function handleMessage(body: RpcRequestMessage): Record<string, unknown> | null {
+  function handleMessage(body: RpcRequestMessage): Record<string, unknown> | null {
     const id = body.id ?? null;
     const method = body.method ?? "";
     const params = body.params ?? {};
@@ -252,7 +268,7 @@ async function createSkillsRpcHandler(options: ChaosServerOptions) {
       },
       serverInfo: {
         name: options.dir ? "sep2640-local-skills-server" : `sep2640-chaos-server (${fault})`,
-        version: "1.1.0",
+        version: SEP2640_CLI_VERSION,
       },
     };
 
@@ -404,6 +420,7 @@ async function createSkillsRpcHandler(options: ChaosServerOptions) {
 
     return err(-32601, `Method not found: ${method}`);
   };
+  return { handleMessage, reload: reloadLocalDir };
 }
 
 export async function startChaosSkillsServer(
@@ -412,7 +429,22 @@ export async function startChaosSkillsServer(
   const fault: ChaosFaultMode = options.fault ?? "none";
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 0;
-  const handleMessage = await createSkillsRpcHandler(options);
+  const { handleMessage, reload } = await createSkillsRpcHandler(options);
+
+  let watcher: fs.FSWatcher | undefined;
+  let reloadTimer: NodeJS.Timeout | undefined;
+  if (options.dir && options.watch) {
+    try {
+      watcher = fs.watch(options.dir, { recursive: true }, () => {
+        if (reloadTimer) clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => {
+          reload().catch(() => undefined);
+        }, 150);
+      });
+    } catch {
+      // Fallback if recursive fs.watch is unsupported on a platform
+    }
+  }
 
   const server = http.createServer((req, res) => {
     if (req.method !== "POST") {
@@ -460,8 +492,11 @@ export async function startChaosSkillsServer(
     url: `http://${host}:${addr.port}/mcp`,
     port: addr.port,
     fault,
+    reload,
     close: () =>
       new Promise<void>((resolve, reject) => {
+        if (reloadTimer) clearTimeout(reloadTimer);
+        if (watcher) watcher.close();
         server.close((err) => (err ? reject(err) : resolve()));
       }),
   };
@@ -470,7 +505,7 @@ export async function startChaosSkillsServer(
 export async function startStdioSkillsServer(
   options: Omit<ChaosServerOptions, "port" | "host"> = {}
 ): Promise<void> {
-  const handleMessage = await createSkillsRpcHandler(options);
+  const { handleMessage } = await createSkillsRpcHandler(options);
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
   rl.on("line", (line) => {

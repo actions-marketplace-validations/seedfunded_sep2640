@@ -92,6 +92,13 @@ function toPosix(p: string): string {
   return p.split(path.sep).join("/");
 }
 
+function encodeUriPath(posixRel: string): string {
+  return posixRel
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
 export function discoverSkillDirectories(rootPath: string): string[] {
   const resolved = path.resolve(rootPath);
   if (!fs.existsSync(resolved)) {
@@ -139,14 +146,14 @@ export async function buildSkillBundle(
 
   const scheme = options.scheme ?? "skill";
   const prefix = options.uriPrefix ? `${options.uriPrefix.replace(/^\/+|\/+$/g, "")}/` : "";
-  const rootUri = `${scheme}://${prefix}${skillName}`;
+  const rootUri = `${scheme}://${prefix}${encodeURIComponent(skillName)}`;
 
   const resources: SkillResource[] = [];
   const files = new Map<string, { absPath: string; bytes: Uint8Array; mimeType: string }>();
   const directories = new Map<string, DirectoryEntry[]>();
 
   async function walk(currentDir: string, relDir: string): Promise<void> {
-    const dirUri = relDir ? `${rootUri}/${relDir}` : rootUri;
+    const dirUri = relDir ? `${rootUri}/${encodeUriPath(relDir)}` : rootUri;
     const directChildren: DirectoryEntry[] = [];
     const entries = fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name)
@@ -169,7 +176,7 @@ export async function buildSkillBundle(
 
       const relPath = relDir ? `${relDir}/${dirent.name}` : dirent.name;
       const posixRel = toPosix(relPath);
-      const entryUri = `${rootUri}/${posixRel}`;
+      const entryUri = `${rootUri}/${encodeUriPath(posixRel)}`;
 
       const stat = fs.statSync(realPath);
       if (stat.isDirectory()) {

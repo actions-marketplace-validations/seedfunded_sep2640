@@ -27,23 +27,27 @@ npx sep2640 --help
 ## CLI Usage (`npx sep2640`)
 
 ```bash
-# Audit every MCP server in .mcp.json / .vscode/mcp.json (collisions, token cost, unified lockfile)
-npx sep2640 audit --config .mcp.json --lock skills-mcp.lock.json --markdown
+# Audit every MCP server in .mcp.json / .vscode/mcp.json (auto-discovers config, collisions, secret hygiene, token cost, unified lockfile)
+npx sep2640 audit --lock skills-mcp.lock.json --markdown
 npx sep2640 audit --config .mcp.json --verify skills-mcp.lock.json --fail-on-collision --sarif fleet.sarif
 
-# Lint & auto-fix local skills with org policy & SARIF 2.1.0 output
-npx sep2640 lint ./skills --fix --strict --policy sep2640.policy.json --sarif sep2640.sarif
+# Generate an org security policy preset (standard, strict, or enterprise)
+npx sep2640 policy init --preset strict --out sep2640.policy.json
 
-# Serve any local skills folder over SEP-2640 (HTTP or stdio)
-npx sep2640 serve --dir ./skills --port 4050
+# Lint, auto-fix, or watch local skills with org policy & SARIF 2.1.0 output
+npx sep2640 lint ./skills --fix --strict --policy sep2640.policy.json --sarif sep2640.sarif
+npx sep2640 lint ./skills --watch
+
+# Serve any local skills folder over SEP-2640 (HTTP with live --watch or stdio)
+npx sep2640 serve --dir ./skills --watch --port 4050
 npx sep2640 serve --dir ./skills --stdio
 
 # Probe any HTTP or stdio SEP-2640 server (2026-07-28 + 2025-11-25 auto-negotiation)
 npx sep2640 probe http://127.0.0.1:4050/mcp --double-read --junit probe.xml
 npx sep2640 probe --stdio "node my-mcp-server.js" --double-read
 
-# Pull remote skills safely (verified in memory before disk write + security lint)
-npx sep2640 pull http://127.0.0.1:4050/mcp --out ./audited-skills --lockfile skills-mcp.lock.json
+# Pull remote skills safely (verified & policy-checked in memory before disk write)
+npx sep2640 pull http://127.0.0.1:4050/mcp --policy sep2640.policy.json --out ./audited-skills --lockfile skills-mcp.lock.json
 
 # Start an adversarial chaos fixture server for host/client conformance testing
 npx sep2640 serve --port 4050 --fault rug-pull-on-second-read
@@ -68,10 +72,10 @@ Measured with `npm run bench` (Node v26.13.1, Apple M5):
 
 | Operation | Throughput | Latency |
 | :--- | :--- | :--- |
-| **lintSkillDirectory (full static + security)** | 9,475 ops/s | 0.106 ms/op |
-| **buildListSkillsManifest (Web Crypto SHA-256)** | 6,897 ops/s | 0.145 ms/op |
-| **diffLockfiles (frozen verify)** | 2,914,036 ops/s | 0.000 ms/op |
-| **probeSkillsServer (live HTTP + conformance + in-flight scan)** | 926 ops/s | 1.080 ms/op |
+| **lintSkillDirectory (full static + security)** | 9,535 ops/s | 0.105 ms/op |
+| **buildListSkillsManifest (Web Crypto SHA-256)** | 6,924 ops/s | 0.144 ms/op |
+| **diffLockfiles (frozen verify)** | 2,935,169 ops/s | 0.000 ms/op |
+| **probeSkillsServer (live HTTP + conformance + in-flight scan)** | 937 ops/s | 1.067 ms/op |
 
 ## License
 

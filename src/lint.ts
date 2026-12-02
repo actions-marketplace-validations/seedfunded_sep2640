@@ -42,9 +42,15 @@ function extractRelativeReferences(markdown: string): { ref: string; line: numbe
   const lines = markdown.split(/\r?\n/);
   const mdLinkRegex = /\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
   const inlineCodePathRegex = /`((?:references|scripts|assets)\/[^`\s]+)`/g;
+  let inFence = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
     let m: RegExpExecArray | null;
 
     mdLinkRegex.lastIndex = 0;
@@ -75,8 +81,14 @@ function extractCrossServerUris(markdown: string, ownName: string): { uri: strin
   const found: { uri: string; line: number }[] = [];
   const lines = markdown.split(/\r?\n/);
   const uriRegex = /\b(?:skill|mcp):\/\/[^\s`'")>\]]+/g;
+  let inFence = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
     let m: RegExpExecArray | null;
     uriRegex.lastIndex = 0;
     while ((m = uriRegex.exec(line)) !== null) {

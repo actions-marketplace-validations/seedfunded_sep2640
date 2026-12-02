@@ -18,6 +18,7 @@ import {
   type McpTransport,
 } from "./transport.js";
 import {
+  SEP2640_CLI_VERSION,
   SEP2640_EXTENSION_ID,
   SEP2640_LEGACY_PROTOCOL_REVISION,
   SEP2640_MAX_BYTES,
@@ -36,8 +37,12 @@ import {
 export interface ProbeOptions {
   url?: string;
   stdioCommand?: string;
+  stdioArgs?: string[];
+  stdioEnv?: Record<string, string | undefined>;
+  stdioCwd?: string;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  maxFilesToVerify?: number;
   checkRugPullDoubleRead?: boolean;
   skipContentSecurityScan?: boolean;
   serverIdentity?: string;
@@ -127,6 +132,9 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
   const transport: McpTransport = isStdio
     ? createStdioTransport({
         command: options.stdioCommand!,
+        args: options.stdioArgs,
+        env: options.stdioEnv,
+        cwd: options.stdioCwd,
         timeoutMs: options.timeoutMs,
       })
     : createHttpTransport({
@@ -162,7 +170,7 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
         capabilities: {
           extensions: { [SEP2640_EXTENSION_ID]: {} },
         },
-        clientInfo: { name: "sep2640-probe", version: "1.2.0" },
+        clientInfo: { name: "sep2640-probe", version: SEP2640_CLI_VERSION },
       });
       if (initRes.error || !initRes.result) {
         throw new Error(initRes.error?.message ?? "Both server/discover and initialize failed");
@@ -462,7 +470,8 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
         }
 
         let allFilesVerified = hasSkillMdInManifest;
-        const toRead = entry.resources.slice(0, 64);
+        const verifyLimit = options.maxFilesToVerify ?? SEP2640_MAX_FILES;
+        const toRead = entry.resources.slice(0, verifyLimit);
         for (const resItem of toRead) {
           if (!SHA256_DIGEST_REGEX.test(resItem.digest)) {
             allFilesVerified = false;

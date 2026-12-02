@@ -38,20 +38,29 @@ runs:
     - name: Run sep2640
       shell: bash
       run: |
-        ARGS="${{ inputs.command }} ${{ inputs.target }}"
-        if [ "${{ inputs.command }}" = "verify" ]; then
-          ARGS="verify ${{ inputs.target }} --lockfile ${{ inputs.lockfile }} --frozen"
+        ARGS=()
+        CMD="${{ inputs.command }}"
+        TARGET="${{ inputs.target }}"
+        if [ "$CMD" = "verify" ]; then
+          ARGS=(verify "$TARGET" --lockfile "${{ inputs.lockfile }}" --frozen)
+        elif [ "$CMD" = "audit" ]; then
+          ARGS=(audit --config "$TARGET")
+          if [ -n "${{ inputs.lockfile }}" ] && [ -f "${{ inputs.lockfile }}" ]; then
+            ARGS+=(--verify "${{ inputs.lockfile }}")
+          fi
+        else
+          ARGS=("$CMD" "$TARGET")
         fi
         if [ -n "${{ inputs.policy }}" ]; then
-          ARGS="$ARGS --policy ${{ inputs.policy }}"
+          ARGS+=(--policy "${{ inputs.policy }}")
         fi
         if [ -n "${{ inputs.sarif }}" ]; then
-          ARGS="$ARGS --sarif ${{ inputs.sarif }}"
+          ARGS+=(--sarif "${{ inputs.sarif }}")
         fi
         if [ -n "${{ inputs.junit }}" ]; then
-          ARGS="$ARGS --junit ${{ inputs.junit }}"
+          ARGS+=(--junit "${{ inputs.junit }}")
         fi
         if [ "${{ inputs.strict }}" = "true" ]; then
-          ARGS="$ARGS --strict"
+          ARGS+=(--strict)
         fi
-        npx --yes sep2640@1 $ARGS
+        npx --yes sep2640@1 "${ARGS[@]}"

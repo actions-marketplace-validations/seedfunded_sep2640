@@ -15,6 +15,51 @@ import type {
   Sep2640Policy,
 } from "./types.js";
 
+export type PolicyPresetName = "standard" | "strict" | "enterprise";
+
+export const POLICY_PRESETS: Record<PolicyPresetName, Sep2640Policy> = {
+  standard: {
+    allowDynamic: true,
+    denyAllowedTools: ["Bash(*)", "Shell(*)", "Write(*)"],
+    maxFiles: 256,
+    maxBytes: 8 * 1024 * 1024,
+    maxBodyTokens: 5000,
+    maxMetadataTokens: 150,
+    allowNestedSkills: false,
+    allowCrossServerUris: true,
+    requireDirectoryRead: false,
+    requireLicense: false,
+  },
+  strict: {
+    allowDynamic: false,
+    denyAllowedTools: ["*", "Bash", "Bash(*)", "Shell(*)", "Write(*)"],
+    maxFiles: 64,
+    maxBytes: 2 * 1024 * 1024,
+    maxBodyTokens: 3500,
+    maxMetadataTokens: 120,
+    allowNestedSkills: false,
+    allowCrossServerUris: false,
+    requireDirectoryRead: true,
+    requireLicense: true,
+  },
+  enterprise: {
+    allowDynamic: false,
+    denyAllowedTools: ["*", "Bash", "Bash(*)", "Shell(*)", "Write(*)", "WebFetch(*)"],
+    maxFiles: 128,
+    maxBytes: 4 * 1024 * 1024,
+    maxBodyTokens: 4000,
+    maxMetadataTokens: 130,
+    allowNestedSkills: false,
+    allowCrossServerUris: false,
+    requireDirectoryRead: true,
+    requireLicense: true,
+  },
+};
+
+export function getPolicyPreset(name: PolicyPresetName): Sep2640Policy {
+  return structuredClone(POLICY_PRESETS[name]);
+}
+
 export function loadPolicy(policyPath: string): Sep2640Policy {
   const raw = fs.readFileSync(policyPath, "utf8");
   const parsed = JSON.parse(raw) as unknown;

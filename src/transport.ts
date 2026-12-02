@@ -7,7 +7,7 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
-import { SEP2640_EXTENSION_ID, SEP2640_PROTOCOL_REVISION } from "./types.js";
+import { SEP2640_CLI_VERSION, SEP2640_EXTENSION_ID, SEP2640_PROTOCOL_REVISION } from "./types.js";
 
 export interface JsonRpcResponse<T = unknown> {
   jsonrpc: string;
@@ -24,7 +24,7 @@ export interface McpTransport {
   close(): Promise<void>;
 }
 
-const CLIENT_INFO = { name: "sep2640", version: "1.1.0" };
+const CLIENT_INFO = { name: "sep2640", version: SEP2640_CLI_VERSION };
 const CLIENT_CAPABILITIES = {
   extensions: {
     [SEP2640_EXTENSION_ID]: {},
@@ -120,14 +120,28 @@ export function createHttpTransport(options: {
       const contentType = res.headers.get("content-type") ?? "";
       const rawText = await res.text();
       if (contentType.includes("text/event-stream")) {
-        const dataLines = rawText
-          .split(/\r?\n/)
-          .filter((l) => l.startsWith("data:"))
-          .map((l) => l.slice(5).trim())
+        const events = rawText
+          .split(/\r?\n\r?\n/)
+          .map((block) =>
+            block
+              .split(/\r?\n/)
+              .filter((l) => l.startsWith("data:"))
+              .map((l) => l.slice(5).trimStart())
+              .join("\n")
+              .trim()
+          )
           .filter(Boolean);
-        const last = dataLines[dataLines.length - 1];
-        if (!last) throw new Error(`Empty SSE response for ${method}`);
-        return JSON.parse(last) as JsonRpcResponse<T>;
+        for (let idx = events.length - 1; idx >= 0; idx--) {
+          try {
+            const parsed = JSON.parse(events[idx]!) as JsonRpcResponse<T>;
+            if (parsed.id === payload.id || idx === events.length - 1) {
+              return parsed;
+            }
+          } catch {
+            // Ignore non-JSON SSE keepalive/comment frames
+          }
+        }
+        throw new Error(`Empty or invalid SSE response for ${method}`);
       }
       return JSON.parse(rawText) as JsonRpcResponse<T>;
     } finally {
@@ -179,17 +193,29 @@ export function splitCommandArgs(command: string): string[] {
 
 export function createStdioTransport(options: {
   command: string;
+  args?: string[];
   cwd?: string;
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
 }): McpTransport {
   const timeoutMs = options.timeoutMs ?? 10_000;
-  const tokens = splitCommandArgs(options.command);
-  if (tokens.length === 0) {
-    throw new Error("Empty stdio command");
+  let exe: string;
+  let args: string[];
+  if (options.args) {
+    exe = options.command.trim();
+    args = options.args;
+  } else {
+    const tokens = splitCommandArgs(options.command);
+    if (tokens.length === 0) {
+      throw new Error("Empty stdio command");
+    }
+    exe = tokens[0]!;
+    args = tokens.slice(1);
   }
-  const [exe, ...args] = tokens;
-  const child: ChildProcessWithoutNullStreams = spawn(exe!, args, {
+  if (!exe) {
+    throw new Error("Empty stdio executable");
+  }
+  const child: ChildProcessWithoutNullStreams = spawn(exe, args, {
     cwd: options.cwd,
     env: options.env ? { ...process.env, ...options.env } : process.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -288,6 +314,7 @@ export function createStdioTransport(options: {
     async close() {
       if (closed) return;
       closed = true;
+      rejectAll(new Error("Stdio transport closed"));
       rl.close();
       try {
         child.stdin.end();

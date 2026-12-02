@@ -2,7 +2,7 @@
  * CI Reporters: SARIF 2.1.0, JUnit XML, and Terminal formatter.
  */
 
-import type { Diagnostic, ProbeCheck } from "./types.js";
+import { SEP2640_CLI_VERSION, type Diagnostic, type ProbeCheck } from "./types.js";
 
 function xmlEscape(text: string): string {
   return text
@@ -28,7 +28,7 @@ function sarifScore(d: Diagnostic): number {
 
 export function toSarif(
   diagnostics: Diagnostic[],
-  toolVersion: string = "1.0.0"
+  toolVersion: string = SEP2640_CLI_VERSION
 ): Record<string, unknown> {
   const rulesMap = new Map<string, Record<string, unknown>>();
   for (const d of diagnostics) {
@@ -39,6 +39,7 @@ export function toSarif(
         id: d.ruleId,
         name: d.ruleId,
         shortDescription: { text: d.message },
+        ...(d.hint ? { fullDescription: { text: d.hint } } : {}),
         defaultConfiguration: { level: sarifLevel(d.severity) },
         properties: {
           tags: ["sep-2640", "mcp", "agent-skills", d.category],

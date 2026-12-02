@@ -12,21 +12,28 @@ import { deepEqual, sha256Digest } from "./crypto.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
 import { lintPath } from "./lint.js";
 import { createLockfileFromEntries, writeLockfile } from "./lockfile.js";
+import { evaluatePolicyOnProbe } from "./policy.js";
 import { probeSkillsServer } from "./probe.js";
 import { createHttpTransport, createStdioTransport, type McpTransport } from "./transport.js";
-import type {
-  Diagnostic,
-  PulledSkillSummary,
-  PullSkillsReport,
-  ReadResourceResult,
+import {
+  SEP2640_CLI_VERSION,
+  type Diagnostic,
+  type PulledSkillSummary,
+  type PullSkillsReport,
+  type ReadResourceResult,
+  type Sep2640Policy,
 } from "./types.js";
 
 export interface PullSkillsOptions {
   url?: string;
   stdioCommand?: string;
+  stdioArgs?: string[];
+  stdioEnv?: Record<string, string | undefined>;
+  stdioCwd?: string;
   headers?: Record<string, string>;
   outDir: string;
   lockfileOut?: string;
+  policy?: Sep2640Policy;
   serverIdentity?: string;
   timeoutMs?: number;
 }
@@ -49,6 +56,9 @@ export async function pullSkills(options: PullSkillsOptions): Promise<PullSkills
   const probe = await probeSkillsServer({
     url: options.url,
     stdioCommand: options.stdioCommand,
+    stdioArgs: options.stdioArgs,
+    stdioEnv: options.stdioEnv,
+    stdioCwd: options.stdioCwd,
     headers: options.headers,
     timeoutMs: options.timeoutMs,
     serverIdentity: options.serverIdentity,
@@ -57,6 +67,21 @@ export async function pullSkills(options: PullSkillsOptions): Promise<PullSkills
   const outDir = path.resolve(options.outDir);
   const diagnostics: Diagnostic[] = [...probe.diagnostics];
   const skillsPulled: PulledSkillSummary[] = [];
+
+  if (options.policy) {
+    const prePolicy = evaluatePolicyOnProbe(probe, options.policy);
+    diagnostics.push(...prePolicy.diagnostics);
+    if (!prePolicy.passed) {
+      return {
+        target: probe.target,
+        serverIdentity: probe.serverIdentity,
+        outDir,
+        passed: false,
+        skillsPulled,
+        diagnostics,
+      };
+    }
+  }
 
   if (!probe.passed) {
     return {
@@ -70,7 +95,13 @@ export async function pullSkills(options: PullSkillsOptions): Promise<PullSkills
   }
 
   const transport: McpTransport = options.stdioCommand
-    ? createStdioTransport({ command: options.stdioCommand, timeoutMs: options.timeoutMs })
+    ? createStdioTransport({
+        command: options.stdioCommand,
+        args: options.stdioArgs,
+        env: options.stdioEnv,
+        cwd: options.stdioCwd,
+        timeoutMs: options.timeoutMs,
+      })
     : createHttpTransport({
         url: options.url!,
         headers: options.headers,
@@ -86,7 +117,7 @@ export async function pullSkills(options: PullSkillsOptions): Promise<PullSkills
       await transport.request("initialize", {
         protocolVersion: probe.protocolVersion ?? "2025-11-25",
         capabilities: {},
-        clientInfo: { name: "sep2640", version: "1.1.0" },
+        clientInfo: { name: "sep2640", version: SEP2640_CLI_VERSION },
       });
     }
 

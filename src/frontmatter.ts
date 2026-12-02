@@ -34,7 +34,8 @@ function stripInlineComment(raw: string): string {
 
 function parseScalar(raw: string): unknown {
   const trimmed = stripInlineComment(raw).trim();
-  if (trimmed === "" || trimmed === "null" || trimmed === "~") return "";
+  if (trimmed === "") return "";
+  if (trimmed === "null" || trimmed === "~") return null;
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;
   if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) {

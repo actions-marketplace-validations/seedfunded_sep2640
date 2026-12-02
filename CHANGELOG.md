@@ -2,6 +2,20 @@
 
 All notable changes to `sep2640` will be documented in this file.
 
+## [1.3.0] - 2026-12-02
+
+### Added
+- **Policy Presets (`sep2640 policy init --preset standard|strict|enterprise`):** Generates ready-to-use `sep2640.policy.json` security baselines (`POLICY_PRESETS` / `getPolicyPreset`).
+- **MCP Config Secret Hygiene & `env`/`cwd` Forwarding (`FLEET003`):** `parseMcpConfigFile` now forwards `env` and `cwd` directly to stdio MCP servers without lossy shell-string round-tripping, and `auditMcpFleet` warns (`FLEET003`) on hardcoded credentials in `.mcp.json` headers or env vars.
+- **Live Watch Mode (`lint --watch`, `serve --dir --watch`):** Automatically re-lints skills or recompiles the live SEP-2640 server manifest when files change on disk.
+- **Auto-Config Discovery & Multi-Header Support:** `sep2640 audit` automatically discovers `.mcp.json` or `.vscode/mcp.json` when `--config` is omitted, and CLI commands accept repeated `--header "Key: Value"` flags.
+
+### Fixed
+- **URI Percent-Encoding Parity (`src/manifest.ts`):** Resource and directory URIs now percent-encode path segments (`encodeURIComponent`) so filenames with spaces or special characters round-trip cleanly through `serve` and `pull`.
+- **Multi-Line SSE & Stdio Cleanup (`src/transport.ts`):** Fixed `text/event-stream` parsing to join multi-line `data:` frames per SSE event, and ensured `stdio.close()` immediately rejects pending in-flight requests instead of hanging until timeout.
+- **Pre-Write Policy Enforcement (`src/pull.ts`):** Evaluates `--policy` against the remote probe report *before* writing any skill files to disk.
+- **Full-Manifest Verification & YAML Edge Cases (`src/probe.ts`, `src/frontmatter.ts`, `src/lint.ts`):** Removed the silent 64-file verification cap in `probe` (now verifies up to `SEP2640_MAX_FILES` = 512), parsed YAML `null`/`~` scalars accurately, ignored fenced code blocks for `LINK002`/`SEC003` checks, and quoted inputs in `action.yml`.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added

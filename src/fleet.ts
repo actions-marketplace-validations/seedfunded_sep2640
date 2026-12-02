@@ -29,6 +29,11 @@ export interface McpServerConfigEntry {
   url?: string;
   headers?: Record<string, string>;
   stdioCommand?: string;
+  stdioArgs?: string[];
+  stdioEnv?: Record<string, string>;
+  stdioCwd?: string;
+  rawHeaders?: Record<string, string>;
+  rawEnv?: Record<string, string>;
 }
 
 export interface FleetSkillCollision {
@@ -86,8 +91,14 @@ function expandEnvPlaceholders(value: string): string {
   });
 }
 
-function quoteIfNeeded(arg: string): string {
-  return /\s/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
+function looksLikeHardcodedSecret(value: string): boolean {
+  if (/\$\{[^}]+\}/.test(value)) return false;
+  const trimmed = value.trim();
+  if (/^Bearer\s+[A-Za-z0-9._-]{16,}$/i.test(trimmed)) return true;
+  if (/^(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})$/.test(trimmed)) {
+    return true;
+  }
+  return false;
 }
 
 export function parseMcpConfigFile(configPath: string): McpServerConfigEntry[] {
@@ -115,9 +126,11 @@ export function parseMcpConfigFile(configPath: string): McpServerConfigEntry[] {
 
     if (typeof def.url === "string" && def.url.trim() !== "") {
       const headers: Record<string, string> = {};
+      const rawHeaders: Record<string, string> = {};
       if (def.headers && typeof def.headers === "object" && !Array.isArray(def.headers)) {
         for (const [hk, hv] of Object.entries(def.headers as Record<string, unknown>)) {
           if (typeof hv === "string") {
+            rawHeaders[hk] = hv;
             headers[hk] = expandEnvPlaceholders(hv);
           }
         }
@@ -127,16 +140,30 @@ export function parseMcpConfigFile(configPath: string): McpServerConfigEntry[] {
         transport: "http",
         url: expandEnvPlaceholders(def.url.trim()),
         headers: Object.keys(headers).length > 0 ? headers : undefined,
+        rawHeaders: Object.keys(rawHeaders).length > 0 ? rawHeaders : undefined,
       });
     } else if (typeof def.command === "string" && def.command.trim() !== "") {
       const args = Array.isArray(def.args)
         ? def.args.filter((a): a is string => typeof a === "string").map(expandEnvPlaceholders)
         : [];
-      const cmdParts = [expandEnvPlaceholders(def.command.trim()), ...args];
+      const stdioEnv: Record<string, string> = {};
+      const rawEnv: Record<string, string> = {};
+      if (def.env && typeof def.env === "object" && !Array.isArray(def.env)) {
+        for (const [ek, ev] of Object.entries(def.env as Record<string, unknown>)) {
+          if (typeof ev === "string") {
+            rawEnv[ek] = ev;
+            stdioEnv[ek] = expandEnvPlaceholders(ev);
+          }
+        }
+      }
       entries.push({
         name,
         transport: "stdio",
-        stdioCommand: cmdParts.map(quoteIfNeeded).join(" "),
+        stdioCommand: expandEnvPlaceholders(def.command.trim()),
+        stdioArgs: args,
+        stdioEnv: Object.keys(stdioEnv).length > 0 ? stdioEnv : undefined,
+        stdioCwd: typeof def.cwd === "string" ? expandEnvPlaceholders(def.cwd) : undefined,
+        rawEnv: Object.keys(rawEnv).length > 0 ? rawEnv : undefined,
       });
     }
   }
@@ -176,6 +203,9 @@ export async function auditMcpFleet(options: FleetAuditOptions): Promise<FleetAu
       const report = await probeSkillsServer({
         url: srv.url,
         stdioCommand: srv.stdioCommand,
+        stdioArgs: srv.stdioArgs,
+        stdioEnv: srv.stdioEnv,
+        stdioCwd: srv.stdioCwd,
         headers: srv.headers,
         timeoutMs: options.timeoutMs,
         checkRugPullDoubleRead: options.checkRugPullDoubleRead,
@@ -220,6 +250,32 @@ export async function auditMcpFleet(options: FleetAuditOptions): Promise<FleetAu
   );
 
   const diagnostics: Diagnostic[] = [];
+  for (const srv of servers) {
+    for (const [hk, hv] of Object.entries(srv.rawHeaders ?? {})) {
+      if (looksLikeHardcodedSecret(hv)) {
+        diagnostics.push({
+          ruleId: "FLEET003",
+          severity: "warning",
+          category: "security",
+          message: `Server "${srv.name}" header "${hk}" in ${source} appears to contain a hardcoded secret.`,
+          file: source,
+          hint: "Replace hardcoded credentials with ${env:YOUR_VAR} so secrets are not committed to MCP config files.",
+        });
+      }
+    }
+    for (const [ek, ev] of Object.entries(srv.rawEnv ?? {})) {
+      if (looksLikeHardcodedSecret(ev)) {
+        diagnostics.push({
+          ruleId: "FLEET003",
+          severity: "warning",
+          category: "security",
+          message: `Server "${srv.name}" env "${ek}" in ${source} appears to contain a hardcoded secret.`,
+          file: source,
+          hint: "Replace hardcoded credentials with ${env:" + ek + "} so secrets are not committed to MCP config files.",
+        });
+      }
+    }
+  }
   for (const a of audits) {
     diagnostics.push(...a.report.diagnostics);
   }

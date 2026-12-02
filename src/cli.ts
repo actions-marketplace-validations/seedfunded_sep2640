@@ -18,7 +18,13 @@ import {
   writeLockfile,
 } from "./lockfile.js";
 import { buildListSkillsManifest } from "./manifest.js";
-import { evaluatePolicyOnLint, evaluatePolicyOnProbe, loadPolicy } from "./policy.js";
+import {
+  evaluatePolicyOnLint,
+  evaluatePolicyOnProbe,
+  getPolicyPreset,
+  loadPolicy,
+  type PolicyPresetName,
+} from "./policy.js";
 import { probeSkillsServer } from "./probe.js";
 import { pullSkills } from "./pull.js";
 import {
@@ -27,21 +33,22 @@ import {
   toSarif,
 } from "./reporters.js";
 import { scaffoldSkill } from "./scaffold.js";
-import type { ChaosFaultMode, Diagnostic } from "./types.js";
+import { SEP2640_CLI_VERSION, type ChaosFaultMode, type Diagnostic } from "./types.js";
 
 function printHelp(): void {
-  console.log(`sep2640 — Skills over MCP (SEP-2640) Linter, Lockfile, Prober, Fleet Auditor, Pull, Policy & Server
+  console.log(`sep2640 v${SEP2640_CLI_VERSION} — Skills over MCP (SEP-2640) Linter, Lockfile, Prober, Fleet Auditor, Pull, Policy & Server
 
 Usage:
-  sep2640 lint <dir> [--fix] [--strict] [--policy <file>] [--json] [--sarif <file>] [--junit <file>]
+  sep2640 lint <dir> [--fix] [--strict] [--watch] [--policy <file>] [--json] [--sarif <file>] [--junit <file>]
   sep2640 manifest <dir> [--out <file>] [--scheme skill] [--ttl 300000] [--cache-scope public]
   sep2640 lock <dir|url> | --stdio "<cmd>" [--out skills-mcp.lock.json] [--server <id>] [--header "Key: Value"]
   sep2640 verify <dir|url> | --stdio "<cmd>" [--lockfile skills-mcp.lock.json] [--frozen] [--header "Key: Value"] [--json] [--markdown] [--sarif <file>] [--junit <file>]
   sep2640 diff <old.lock.json> <new.lock.json> [--json] [--markdown]
   sep2640 probe <url> | --stdio "<cmd>" [--double-read] [--policy <file>] [--header "Key: Value"] [--json] [--sarif <file>] [--junit <file>]
-  sep2640 audit --config <.mcp.json> [--lock <file>] [--verify <file>] [--policy <file>] [--fail-on-collision] [--max-meta-tokens 2000] [--double-read] [--json] [--markdown] [--sarif <file>] [--junit <file>]
+  sep2640 audit [--config <.mcp.json>] [--lock <file>] [--verify <file>] [--policy <file>] [--fail-on-collision] [--max-meta-tokens 2000] [--double-read] [--json] [--markdown] [--sarif <file>] [--junit <file>]
   sep2640 pull <url> | --stdio "<cmd>" --out <dir> [--lockfile <file>] [--policy <file>] [--header "Key: Value"] [--json] [--sarif <file>]
-  sep2640 serve [--dir <skills-dir>] [--port 4050 | --stdio] [--fault <mode>] [--no-directory-read]
+  sep2640 policy init [--preset standard|strict|enterprise] [--out sep2640.policy.json]
+  sep2640 serve [--dir <skills-dir>] [--watch] [--port 4050 | --stdio] [--fault <mode>] [--no-directory-read]
   sep2640 init <skill-name> [--dir .] [--template workflow|api-guide|code-review] [--with-server-snippet] [--overwrite]
 
 Chaos fault modes for 'serve --fault':
@@ -49,16 +56,27 @@ Chaos fault modes for 'serve --fault':
 `);
 }
 
-function parseFlags(argv: string[]): { positionals: string[]; flags: Record<string, string | boolean> } {
+interface ParsedFlags {
+  positionals: string[];
+  flags: Record<string, string | boolean>;
+  headersList: string[];
+}
+
+function parseFlags(argv: string[]): ParsedFlags {
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const headersList: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!;
     if (token.startsWith("--")) {
       const key = token.slice(2);
       const next = argv[i + 1];
       if (next && !next.startsWith("--")) {
-        flags[key] = next;
+        if (key === "header") {
+          headersList.push(next);
+        } else {
+          flags[key] = next;
+        }
         i++;
       } else {
         flags[key] = true;
@@ -69,7 +87,7 @@ function parseFlags(argv: string[]): { positionals: string[]; flags: Record<stri
       positionals.push(token);
     }
   }
-  return { positionals, flags };
+  return { positionals, flags, headersList };
 }
 
 function writeReports(
@@ -79,7 +97,11 @@ function writeReports(
   checks?: { id: string; name: string; passed: boolean; severity: Diagnostic["severity"]; detail: string }[]
 ): void {
   if (typeof flags.sarif === "string") {
-    fs.writeFileSync(flags.sarif, JSON.stringify(toSarif(diagnostics, "1.2.0"), null, 2) + "\n", "utf8");
+    fs.writeFileSync(
+      flags.sarif,
+      JSON.stringify(toSarif(diagnostics, SEP2640_CLI_VERSION), null, 2) + "\n",
+      "utf8"
+    );
   }
   if (typeof flags.junit === "string") {
     fs.writeFileSync(flags.junit, diagnosticsToJunitXml(suiteName, diagnostics, checks), "utf8");
@@ -90,11 +112,24 @@ function isHttpUrl(target: string): boolean {
   return target.startsWith("http://") || target.startsWith("https://");
 }
 
-function parseHeaderFlag(raw: string | boolean | undefined): Record<string, string> | undefined {
-  if (typeof raw !== "string") return undefined;
-  const idx = raw.indexOf(":");
-  if (idx <= 0) return undefined;
-  return { [raw.slice(0, idx).trim()]: raw.slice(idx + 1).trim() };
+function parseHeaders(headersList: string[]): Record<string, string> | undefined {
+  if (headersList.length === 0) return undefined;
+  const out: Record<string, string> = {};
+  for (const raw of headersList) {
+    const idx = raw.indexOf(":");
+    if (idx > 0) {
+      out[raw.slice(0, idx).trim()] = raw.slice(idx + 1).trim();
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function discoverDefaultMcpConfig(): string | undefined {
+  const candidates = [".mcp.json", ".vscode/mcp.json", "mcp.json"];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return undefined;
 }
 
 async function resolveEntries(
@@ -119,15 +154,64 @@ async function resolveEntries(
   };
 }
 
+function runLintOnce(target: string, flags: Record<string, string | boolean>): boolean {
+  if (flags.fix) {
+    const fixRes = fixPath(target);
+    if (!flags.json && fixRes.filesModified > 0) {
+      console.log(`Auto-fixed ${fixRes.filesModified} file(s):`);
+      for (const c of fixRes.changes) {
+        console.log(`  ✎ ${c.file}: ${c.fixes.join(", ")}`);
+      }
+    }
+  }
+
+  const report = lintPath(target, { strict: Boolean(flags.strict) });
+  const allDiags = report.skills.flatMap((s) => s.diagnostics);
+  let passed = report.valid;
+
+  if (typeof flags.policy === "string") {
+    const policyRes = evaluatePolicyOnLint(report, loadPolicy(flags.policy));
+    allDiags.push(...policyRes.diagnostics);
+    passed = passed && policyRes.passed;
+  }
+
+  writeReports("sep2640-lint", allDiags, flags);
+
+  if (flags.json) {
+    console.log(JSON.stringify({ ...report, valid: passed, diagnostics: allDiags }, null, 2));
+  } else {
+    for (const s of report.skills) {
+      console.log(
+        `\n[${s.valid ? "PASS" : "FAIL"}] ${s.skillName} (${s.metrics.fileCount} files, ${s.metrics.totalBytes}B, ~${s.metrics.estimatedMetadataTokens} meta / ~${s.metrics.estimatedBodyTokens} body tokens)`
+      );
+      console.log(formatDiagnosticsTerminal(s.diagnostics));
+    }
+    const policyDiags = allDiags.filter((d) => d.category === "policy");
+    if (policyDiags.length > 0) {
+      console.log("\nPolicy Violations:");
+      console.log(formatDiagnosticsTerminal(policyDiags));
+    }
+    console.log(
+      `\nChecked ${report.skillsChecked} skill(s): ${report.errorCount} error(s), ${report.warningCount} warning(s), ${policyDiags.length} policy violation(s).`
+    );
+  }
+  return passed;
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
     printHelp();
     process.exit(0);
   }
+  if (args[0] === "--version" || args[0] === "-v") {
+    console.log(SEP2640_CLI_VERSION);
+    process.exit(0);
+  }
 
   const command = args[0]!;
-  const { positionals, flags } = parseFlags(args.slice(1));
+  const { positionals, flags, headersList } = parseFlags(args.slice(1));
+  const headers = parseHeaders(headersList);
 
   if (flags.help) {
     printHelp();
@@ -136,56 +220,45 @@ async function main(): Promise<void> {
 
   if (command === "lint") {
     const target = positionals[0] ?? ".";
-    if (flags.fix) {
-      const fixRes = fixPath(target);
-      if (!flags.json && fixRes.filesModified > 0) {
-        console.log(`Auto-fixed ${fixRes.filesModified} file(s):`);
-        for (const c of fixRes.changes) {
-          console.log(`  ✎ ${c.file}: ${c.fixes.join(", ")}`);
-        }
-      }
-    }
-
-    const report = lintPath(target, { strict: Boolean(flags.strict) });
-    const allDiags = report.skills.flatMap((s) => s.diagnostics);
-    let passed = report.valid;
-
-    if (typeof flags.policy === "string") {
-      const policyRes = evaluatePolicyOnLint(report, loadPolicy(flags.policy));
-      allDiags.push(...policyRes.diagnostics);
-      passed = passed && policyRes.passed;
-    }
-
-    writeReports("sep2640-lint", allDiags, flags);
-
-    if (flags.json) {
-      console.log(JSON.stringify({ ...report, valid: passed, diagnostics: allDiags }, null, 2));
-    } else {
-      for (const s of report.skills) {
-        console.log(
-          `\n[${s.valid ? "PASS" : "FAIL"}] ${s.skillName} (${s.metrics.fileCount} files, ${s.metrics.totalBytes}B, ~${s.metrics.estimatedMetadataTokens} meta / ~${s.metrics.estimatedBodyTokens} body tokens)`
-        );
-        console.log(formatDiagnosticsTerminal(s.diagnostics));
-      }
-      const policyDiags = allDiags.filter((d) => d.category === "policy");
-      if (policyDiags.length > 0) {
-        console.log("\nPolicy Violations:");
-        console.log(formatDiagnosticsTerminal(policyDiags));
-      }
-      console.log(
-        `\nChecked ${report.skillsChecked} skill(s): ${report.errorCount} error(s), ${report.warningCount} warning(s), ${policyDiags.length} policy violation(s).`
-      );
+    const passed = runLintOnce(target, flags);
+    if (flags.watch) {
+      console.log(`\nWatching ${path.resolve(target)} for changes...`);
+      let timer: NodeJS.Timeout | undefined;
+      fs.watch(path.resolve(target), { recursive: true }, () => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          console.log("\n--- Re-linting ---");
+          runLintOnce(target, { ...flags, fix: false });
+        }, 150);
+      });
+      await new Promise(() => undefined);
     }
     process.exit(passed ? 0 : 1);
+  }
+
+  if (command === "policy") {
+    const sub = positionals[0] ?? "init";
+    if (sub !== "init") {
+      console.error(`Unknown policy subcommand: ${sub}. Use: sep2640 policy init [--preset standard|strict|enterprise] [--out sep2640.policy.json]`);
+      process.exit(2);
+    }
+    const rawPreset = typeof flags.preset === "string" ? flags.preset : "standard";
+    const preset: PolicyPresetName =
+      rawPreset === "strict" || rawPreset === "enterprise" ? rawPreset : "standard";
+    const outPath = typeof flags.out === "string" ? flags.out : "sep2640.policy.json";
+    const policyObj = getPolicyPreset(preset);
+    fs.writeFileSync(outPath, JSON.stringify(policyObj, null, 2) + "\n", "utf8");
+    console.log(`Created ${preset} SEP-2640 security policy at ${outPath}`);
+    return;
   }
 
   if (command === "audit") {
     const configPath =
       typeof flags.config === "string"
         ? flags.config
-        : positionals[0];
+        : positionals[0] ?? discoverDefaultMcpConfig();
     if (!configPath) {
-      console.error("Usage: sep2640 audit --config <.mcp.json>");
+      console.error("Usage: sep2640 audit --config <.mcp.json> (no .mcp.json or .vscode/mcp.json found in current directory)");
       process.exit(2);
     }
 
@@ -253,7 +326,7 @@ async function main(): Promise<void> {
       positionals[0],
       typeof flags.stdio === "string" ? flags.stdio : undefined,
       typeof flags.server === "string" ? flags.server : undefined,
-      parseHeaderFlag(flags.header)
+      headers
     );
     const lock = await createLockfileFromEntries(serverIdentity, entries);
     writeLockfile(outPath, lock);
@@ -268,7 +341,7 @@ async function main(): Promise<void> {
       positionals[0],
       typeof flags.stdio === "string" ? flags.stdio : undefined,
       typeof flags.server === "string" ? flags.server : undefined,
-      parseHeaderFlag(flags.header)
+      headers
     );
     const actual = await createLockfileFromEntries(serverIdentity, entries);
     const diff = diffLockfiles(expected, actual);
@@ -317,7 +390,7 @@ async function main(): Promise<void> {
     const report = await probeSkillsServer({
       url,
       stdioCommand,
-      headers: parseHeaderFlag(flags.header),
+      headers,
       checkRugPullDoubleRead: Boolean(flags["double-read"]),
     });
 
@@ -356,18 +429,20 @@ async function main(): Promise<void> {
       console.error('Usage: sep2640 pull <url> | --stdio "<cmd>" --out <dir>');
       process.exit(2);
     }
+    const policy = typeof flags.policy === "string" ? loadPolicy(flags.policy) : undefined;
     const report = await pullSkills({
       url,
       stdioCommand,
       outDir,
-      headers: parseHeaderFlag(flags.header),
+      headers,
+      policy,
       lockfileOut: typeof flags.lockfile === "string" ? flags.lockfile : undefined,
     });
 
     const allDiags = [...report.diagnostics];
     let passed = report.passed;
-    if (typeof flags.policy === "string" && report.lintReport) {
-      const policyRes = evaluatePolicyOnLint(report.lintReport, loadPolicy(flags.policy));
+    if (policy && report.lintReport) {
+      const policyRes = evaluatePolicyOnLint(report.lintReport, policy);
       allDiags.push(...policyRes.diagnostics);
       passed = passed && policyRes.passed;
     }
@@ -398,6 +473,7 @@ async function main(): Promise<void> {
     }
     const dir = typeof flags.dir === "string" ? flags.dir : undefined;
     const directoryRead = !flags["no-directory-read"];
+    const watch = Boolean(flags.watch);
 
     if (flags.stdio) {
       await startStdioSkillsServer({ dir, fault, directoryRead });
@@ -405,9 +481,9 @@ async function main(): Promise<void> {
     }
 
     const port = typeof flags.port === "string" ? Number(flags.port) : 4050;
-    const server = await startChaosSkillsServer({ port, dir, fault, directoryRead });
+    const server = await startChaosSkillsServer({ port, dir, watch, fault, directoryRead });
     console.log(
-      `SEP-2640 skills server listening at ${server.url} (source=${dir ?? "built-in"}, fault=${server.fault})`
+      `SEP-2640 skills server listening at ${server.url} (source=${dir ?? "built-in"}, watch=${watch}, fault=${server.fault})`
     );
     process.on("SIGINT", async () => {
       await server.close();
