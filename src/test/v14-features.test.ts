@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  isPathInside,
+  isSafeFilenameSegment,
   lintSkillDirectory,
   lookupRule,
   parseSkillFrontmatter,
@@ -14,6 +16,7 @@ import {
   scaffoldSkill,
   scanTextForSuspiciousPatterns,
   startChaosSkillsServer,
+  watchDirectoryRecursive,
 } from "../index.js";
 
 function makeTmpDir(prefix: string): string {
@@ -119,5 +122,23 @@ describe("sep2640 v1.4.0 audit fixes & features", () => {
     });
     const explainJson = JSON.parse(explainOut) as { id: string };
     assert.equal(explainJson.id, "SEC005");
+  });
+
+  it("enforces cross-OS path containment, Windows-safe filenames, and portable watch", () => {
+    const dir = makeTmpDir("sep2640-cross-os-");
+    const sub = path.join(dir, "references");
+    fs.mkdirSync(sub, { recursive: true });
+    assert.equal(isPathInside(dir, path.join(sub, "guide.md")), true);
+    assert.equal(isPathInside(dir, path.resolve(dir, "..", "outside.md")), false);
+    assert.equal(isPathInside(dir.toUpperCase(), dir.toLowerCase(), "win32"), true);
+
+    assert.equal(isSafeFilenameSegment("checklist.md"), true);
+    assert.equal(isSafeFilenameSegment("CON"), false);
+    assert.equal(isSafeFilenameSegment("nul.txt"), false);
+    assert.equal(isSafeFilenameSegment("bad:name.md"), false);
+    assert.equal(isSafeFilenameSegment("trailing."), false);
+
+    const handle = watchDirectoryRecursive(dir, () => {});
+    handle.close();
   });
 });
