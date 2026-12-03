@@ -17,12 +17,16 @@ import { probeSkillsServer } from "./probe.js";
 import { createHttpTransport, createStdioTransport, type McpTransport } from "./transport.js";
 import {
   SEP2640_CLI_VERSION,
+  SEP2640_MAX_BYTES,
+  SEP2640_MAX_FILES,
   type Diagnostic,
   type PulledSkillSummary,
   type PullSkillsReport,
   type ReadResourceResult,
   type Sep2640Policy,
 } from "./types.js";
+
+const VALID_SKILL_NAME_REGEX = /^[\p{Ll}\p{Nd}]+(?:-[\p{Ll}\p{Nd}]+)*$/u;
 
 export interface PullSkillsOptions {
   url?: string;
@@ -43,7 +47,12 @@ function safeRelativePath(skillRootUri: string, resourceUri: string): string | n
   if (!resourceUri.startsWith(prefix)) return null;
   const relEncoded = resourceUri.slice(prefix.length);
   if (!relEncoded) return null;
-  const segments = relEncoded.split("/").map((s) => decodeURIComponent(s));
+  let segments: string[];
+  try {
+    segments = relEncoded.split("/").map((s) => decodeURIComponent(s));
+  } catch {
+    return null;
+  }
   for (const seg of segments) {
     if (!seg || seg === "." || seg === ".." || seg.includes("/") || seg.includes("\\") || seg.includes("\0")) {
       return null;
@@ -148,7 +157,9 @@ export async function pullSkills(options: PullSkillsOptions): Promise<PullSkills
 
       const skillRootUri = entry.uri.slice(0, -"/SKILL.md".length);
       const skillName =
-        typeof entry.frontmatter.name === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry.frontmatter.name)
+        typeof entry.frontmatter.name === "string" &&
+        entry.frontmatter.name.length <= 64 &&
+        VALID_SKILL_NAME_REGEX.test(entry.frontmatter.name)
           ? entry.frontmatter.name
           : null;
 
@@ -158,6 +169,21 @@ export async function pullSkills(options: PullSkillsOptions): Promise<PullSkills
           severity: "error",
           category: "security",
           message: `Refused to materialize skill "${entry.uri}": unsafe or missing frontmatter.name.`,
+          file: entry.uri,
+        });
+        continue;
+      }
+
+      const declaredTotalBytes = entry.resources.reduce(
+        (sum, r) => sum + (typeof r.size === "number" ? r.size : 0),
+        0
+      );
+      if (entry.resources.length > SEP2640_MAX_FILES || declaredTotalBytes > SEP2640_MAX_BYTES) {
+        diagnostics.push({
+          ruleId: "PULL004",
+          severity: "error",
+          category: "limits",
+          message: `Refused to pull "${skillName}": manifest exceeds SEP-2640 limits (${entry.resources.length} files / ${declaredTotalBytes} bytes).`,
           file: entry.uri,
         });
         continue;

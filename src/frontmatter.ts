@@ -261,8 +261,27 @@ export function parseSkillFrontmatter(content: string): ParsedFrontmatterResult 
       continue;
     }
 
-    result[key] = parseScalar(rawVal);
+    // Plain scalar with optional indented multi-line continuation (common in SKILL.md descriptions)
+    let combinedVal = rawVal;
     i++;
+    const isQuoted =
+      (rawVal.startsWith('"') && rawVal.endsWith('"') && rawVal.length >= 2) ||
+      (rawVal.startsWith("'") && rawVal.endsWith("'") && rawVal.length >= 2);
+    const isFlow =
+      (rawVal.startsWith("[") && rawVal.endsWith("]")) ||
+      (rawVal.startsWith("{") && rawVal.endsWith("}"));
+    if (!isQuoted && !isFlow) {
+      while (i < yamlLines.length) {
+        const contLine = yamlLines[i]!;
+        const contTrimmed = contLine.trim();
+        if (contTrimmed === "" || contTrimmed.startsWith("#")) break;
+        const contIndent = contLine.length - contLine.trimStart().length;
+        if (contIndent === 0) break;
+        combinedVal += " " + contTrimmed;
+        i++;
+      }
+    }
+    result[key] = parseScalar(combinedVal);
   }
 
   return {

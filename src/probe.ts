@@ -53,7 +53,13 @@ function extractSkillNameFromUri(uri: string): string | null {
   const withoutFile = uri.slice(0, -"/SKILL.md".length);
   const lastSlash = withoutFile.lastIndexOf("/");
   if (lastSlash === -1) return null;
-  return withoutFile.slice(lastSlash + 1) || null;
+  const rawSeg = withoutFile.slice(lastSlash + 1);
+  if (!rawSeg) return null;
+  try {
+    return decodeURIComponent(rawSeg);
+  } catch {
+    return rawSeg;
+  }
 }
 
 function validateCacheHints(
@@ -391,7 +397,7 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
         });
       }
 
-      // 4b. URI final segment === frontmatter.name
+      // 4b. URI final segment === frontmatter.name + required non-empty frontmatter.description
       const uriSegment = extractSkillNameFromUri(entry.uri);
       const fmName = entry.frontmatter?.name;
       const nameMatch = Boolean(uriSegment && fmName && uriSegment === fmName);
@@ -414,6 +420,18 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
           ? `${uriSegment} === ${fmName}`
           : `URI segment=${uriSegment} vs frontmatter.name=${String(fmName)}`,
       });
+
+      const fmDesc = entry.frontmatter?.description;
+      if (typeof fmDesc !== "string" || fmDesc.trim() === "") {
+        diagnostics.push({
+          ruleId: "WIRE029",
+          severity: "error",
+          category: "wire",
+          message: `Skill "${skillLabel}" wire frontmatter is missing required non-empty 'description' string.`,
+          file: entry.uri,
+          specRef: "SEP-2640: Skill Schema",
+        });
+      }
 
       let fetchedSkillMdText: string | undefined;
       const fetchedSupportingTexts: Array<{ uri: string; text: string }> = [];
@@ -555,19 +573,27 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
             });
           }
 
-          if (resItem.uri === entry.uri && typeof content.text === "string") {
-            fetchedSkillMdText = content.text;
-            const parsedFm = parseSkillFrontmatter(content.text);
-            if (!parsedFm.ok || !deepEqual(parsedFm.frontmatter, entry.frontmatter)) {
-              allFilesVerified = false;
-              diagnostics.push({
-                ruleId: "WIRE017",
-                severity: "error",
-                category: "security",
-                message: `SKILL.md frontmatter mismatch for "${entry.uri}": wire entry.frontmatter does not match parsed SKILL.md YAML field-by-field.`,
-                file: entry.uri,
-                specRef: "SEP-2640: Integrity and Verification",
-              });
+          if (resItem.uri === entry.uri) {
+            const skillText =
+              typeof content.text === "string"
+                ? content.text
+                : typeof content.blob === "string"
+                  ? new TextDecoder().decode(rawBytes)
+                  : undefined;
+            if (skillText !== undefined) {
+              fetchedSkillMdText = skillText;
+              const parsedFm = parseSkillFrontmatter(skillText);
+              if (!parsedFm.ok || !deepEqual(parsedFm.frontmatter, entry.frontmatter)) {
+                allFilesVerified = false;
+                diagnostics.push({
+                  ruleId: "WIRE017",
+                  severity: "error",
+                  category: "security",
+                  message: `SKILL.md frontmatter mismatch for "${entry.uri}": wire entry.frontmatter does not match parsed SKILL.md YAML field-by-field.`,
+                  file: entry.uri,
+                  specRef: "SEP-2640: Integrity and Verification",
+                });
+              }
             }
           } else if (typeof content.text === "string") {
             fetchedSupportingTexts.push({ uri: resItem.uri, text: content.text });
@@ -585,7 +611,7 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
                   ? Uint8Array.from(Buffer.from(secondContent.blob, "base64"))
                   : new Uint8Array();
             const secondDigest = await sha256Digest(secondBytes);
-            if (secondDigest !== actualDigest || utf8ByteLength(secondContent?.text ?? "") !== actualSize) {
+            if (secondDigest !== actualDigest || secondBytes.byteLength !== actualSize) {
               allFilesVerified = false;
               diagnostics.push({
                 ruleId: "WIRE018",

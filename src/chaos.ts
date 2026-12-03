@@ -446,21 +446,57 @@ export async function startChaosSkillsServer(
     }
   }
 
+  const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB request cap
+  const corsHeaders: Record<string, string> = {
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "POST, OPTIONS",
+    "access-control-allow-headers":
+      "content-type, accept, authorization, mcp-protocol-version, mcp-session-id, mcp-method, mcp-name",
+    "access-control-expose-headers": "mcp-session-id",
+  };
+
   const server = http.createServer((req, res) => {
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
     if (req.method !== "POST") {
-      res.writeHead(405, { "content-type": "application/json" });
+      res.writeHead(405, { ...corsHeaders, allow: "POST, OPTIONS", "content-type": "application/json" });
       res.end(JSON.stringify({ error: "Method Not Allowed" }));
       return;
     }
 
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    let totalBytes = 0;
+    let aborted = false;
+
+    req.on("data", (chunk: Buffer) => {
+      if (aborted) return;
+      totalBytes += chunk.byteLength;
+      if (totalBytes > MAX_BODY_BYTES) {
+        aborted = true;
+        res.writeHead(413, { ...corsHeaders, "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32600, message: "Payload Too Large" },
+          })
+        );
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on("end", () => {
+      if (aborted) return;
       let body: RpcRequestMessage;
       try {
         body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as RpcRequestMessage;
       } catch {
-        res.writeHead(400, { "content-type": "application/json" });
+        res.writeHead(400, { ...corsHeaders, "content-type": "application/json" });
         res.end(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -473,11 +509,11 @@ export async function startChaosSkillsServer(
 
       const reply = handleMessage(body);
       if (reply === null) {
-        res.writeHead(202);
+        res.writeHead(202, corsHeaders);
         res.end();
         return;
       }
-      res.writeHead(200, { "content-type": "application/json" });
+      res.writeHead(200, { ...corsHeaders, "content-type": "application/json" });
       res.end(JSON.stringify(reply));
     });
   });

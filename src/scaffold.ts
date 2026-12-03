@@ -10,6 +10,13 @@ import type { ScaffoldOptions, ScaffoldResult } from "./types.js";
 
 const VALID_NAME_REGEX = /^[\p{Ll}\p{Nd}]+(?:-[\p{Ll}\p{Nd}]+)*$/u;
 
+function yamlFormatScalar(value: string): string {
+  if (/[:#"'`\n\r\t{}[\],&*?|>!%@]|^\s|\s$/.test(value)) {
+    return JSON.stringify(value);
+  }
+  return value;
+}
+
 export function scaffoldSkill(options: ScaffoldOptions): ScaffoldResult {
   if (!VALID_NAME_REGEX.test(options.name) || options.name.length > 64) {
     throw new Error(
@@ -38,8 +45,8 @@ export function scaffoldSkill(options: ScaffoldOptions): ScaffoldResult {
   const skillMd = [
     "---",
     `name: ${options.name}`,
-    `description: ${description}`,
-    `license: ${license}`,
+    `description: ${yamlFormatScalar(description)}`,
+    `license: ${yamlFormatScalar(license)}`,
     "metadata:",
     `  template: "${template}"`,
     '  version: "1.0.0"',
