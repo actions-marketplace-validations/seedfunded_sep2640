@@ -5,7 +5,7 @@
  * and CI diagnostics.
  */
 
-export const SEP2640_CLI_VERSION = "1.3.0";
+export const SEP2640_CLI_VERSION = "1.4.0";
 export const SEP2640_EXTENSION_ID = "io.modelcontextprotocol/skills";
 export const SEP2640_PROTOCOL_REVISION = "2026-07-28";
 export const SEP2640_LEGACY_PROTOCOL_REVISION = "2025-11-25";

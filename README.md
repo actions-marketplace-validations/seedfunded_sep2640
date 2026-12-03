@@ -34,6 +34,10 @@ npx sep2640 audit --config .mcp.json --verify skills-mcp.lock.json --fail-on-col
 # Generate an org security policy preset (standard, strict, or enterprise)
 npx sep2640 policy init --preset strict --out sep2640.policy.json
 
+# Inspect local project health or explain any diagnostic rule offline
+npx sep2640 doctor
+npx sep2640 explain SEC005
+
 # Lint, auto-fix, or watch local skills with org policy & SARIF 2.1.0 output
 npx sep2640 lint ./skills --fix --strict --policy sep2640.policy.json --sarif sep2640.sarif
 npx sep2640 lint ./skills --watch

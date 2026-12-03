@@ -2,6 +2,21 @@
 
 All notable changes to `sep2640` will be documented in this file.
 
+## [1.4.0] - 2026-12-04
+
+### Added
+- **Built-in Rule Explainer (`sep2640 explain [RULE_ID]` / `--list` / `--json`):** Offline documentation, default severity, spec reference, and remediation guidance for SEP-2640 and Agent Skills diagnostic rules (`src/rules.ts`).
+- **Project & Environment Doctor (`sep2640 doctor [dir] [--json]`):** One-command health check for Node/Web Crypto runtime, `.mcp.json` / `.vscode/mcp.json`, `sep2640.policy.json`, `skills-mcp.lock.json`, and local Agent Skills (`src/doctor.ts`).
+- **Concealed Directive & Unsafe Remote-Pipe Detection (`SEC005`):** Detects instruction-override phrases hidden inside Markdown HTML comments and remote downloads piped directly into shells/interpreters in both offline `lint` and in-flight remote `probe`.
+- **CLI `--timeout <ms>` & `--flag=value` Syntax:** Configurable timeout across `probe`, `audit`, `pull`, `lock`, and `verify`, plus standard `--key=value` flag parsing.
+
+### Fixed
+- **CLI Boolean Flag Consumption Bug (`src/cli.ts`):** Boolean flags like `--strict`, `--fix`, and `--double-read` no longer swallow the following positional target path or URL.
+- **Unicode Skill Name URI Parity (`src/probe.ts`, `src/pull.ts`):** `extractSkillNameFromUri` now percent-decodes URI segments so valid Unicode Agent Skills names pass `WIRE008`, and `pullSkills` supports Unicode names while guarding `decodeURIComponent` against malformed percent-encoding crashes and enforcing `SEP2640_MAX_FILES` / `SEP2640_MAX_BYTES`.
+- **Wire Schema & Binary Double-Read Fixes (`src/probe.ts`):** Added `WIRE029` to enforce non-empty `frontmatter.description` on wire `Skill` entries, decoded `SKILL.md` even when returned as base64 `blob`, and fixed binary byte-length comparison in `--double-read`.
+- **YAML Multi-Line Plain Scalars & Safe Scaffolder Quoting (`src/frontmatter.ts`, `src/scaffold.ts`):** Supported indented multi-line plain scalars in YAML frontmatter and YAML-quoted special characters (`:`, `#`, quotes) in scaffolded `description`/`license`.
+- **HTTP Dev/Chaos Server Hardening & CORS (`src/chaos.ts`):** Added a 4 MiB request body cap (`413 Payload Too Large`) and CORS headers + `OPTIONS` preflight for browser MCP Inspectors.
+
 ## [1.3.0] - 2026-12-02
 
 ### Added
