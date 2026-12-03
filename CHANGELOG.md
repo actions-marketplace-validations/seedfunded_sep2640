@@ -2,6 +2,16 @@
 
 All notable changes to `sep2640` will be documented in this file.
 
+## [1.4.1] - 2026-12-04
+
+### Fixed
+- **Cross-OS Compatibility (Windows, macOS, Linux):**
+  - **Windows stdio `.cmd` spawning & process termination (`src/transport.ts`):** Added `windowsHide: true`, automatic `shell: true` for bare `.cmd`/`.bat` shims (`npx`, `npm`, `pnpm`, `uvx`) on `win32`, and portable `child.kill()` on Windows.
+  - **Case-insensitive Windows path containment (`src/fs-utils.ts`, `src/lint.ts`, `src/manifest.ts`, `src/pull.ts`):** Replaced case-sensitive `startsWith` checks with `isPathInside()` so `C:\...` vs `c:\...` drive-letter casing never triggers false symlink/traversal errors.
+  - **Windows-safe filenames during `pull` (`src/fs-utils.ts`, `src/pull.ts`):** Rejects Windows-illegal characters (`< > : " | ? *`) and reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) cleanly with `PULL004`.
+  - **Portable recursive watch fallback (`src/fs-utils.ts`, `src/cli.ts`, `src/chaos.ts`):** Added `watchDirectoryRecursive()` with automatic subdirectory-watcher fallback for Linux environments where `fs.watch(..., { recursive: true })` is unsupported.
+  - **3-OS CI Matrix (`.github/workflows/ci.yml`, `scripts/fix-cjs.mjs`):** Expanded GitHub Actions CI to test `ubuntu-latest`, `macos-latest`, and `windows-latest` across Node 20, 22, and 24.
+
 ## [1.4.0] - 2026-12-04
 
 ### Added
