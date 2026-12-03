@@ -2,12 +2,13 @@
 /**
  * sep2640 CLI — Skills over MCP (SEP-2640) Spec Linter, Auto-Fixer, SHA-256 Lockfile,
  * Dual-Era HTTP/Stdio Wire Prober, Fleet Config Auditor, Verified Pull, Org Policy Gate,
- * Local/Chaos Skill Server, and Scaffolder.
+ * Rule Explainer, Project Doctor, Local/Chaos Skill Server, and Scaffolder.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { ALL_CHAOS_FAULTS, startChaosSkillsServer, startStdioSkillsServer } from "./chaos.js";
+import { runDoctor } from "./doctor.js";
 import { auditMcpFleet, formatFleetAuditMarkdown } from "./fleet.js";
 import { fixPath, lintPath } from "./lint.js";
 import {
@@ -32,22 +33,42 @@ import {
   formatDiagnosticsTerminal,
   toSarif,
 } from "./reporters.js";
+import { lookupRule, RULE_CATALOG } from "./rules.js";
 import { scaffoldSkill } from "./scaffold.js";
 import { SEP2640_CLI_VERSION, type ChaosFaultMode, type Diagnostic } from "./types.js";
 
+const BOOLEAN_FLAGS = new Set([
+  "help",
+  "version",
+  "fix",
+  "strict",
+  "watch",
+  "json",
+  "markdown",
+  "frozen",
+  "double-read",
+  "fail-on-collision",
+  "no-directory-read",
+  "with-server-snippet",
+  "overwrite",
+  "list",
+]);
+
 function printHelp(): void {
-  console.log(`sep2640 v${SEP2640_CLI_VERSION} — Skills over MCP (SEP-2640) Linter, Lockfile, Prober, Fleet Auditor, Pull, Policy & Server
+  console.log(`sep2640 v${SEP2640_CLI_VERSION} — Skills over MCP (SEP-2640) Linter, Lockfile, Prober, Fleet Auditor, Pull, Policy, Doctor & Server
 
 Usage:
   sep2640 lint <dir> [--fix] [--strict] [--watch] [--policy <file>] [--json] [--sarif <file>] [--junit <file>]
   sep2640 manifest <dir> [--out <file>] [--scheme skill] [--ttl 300000] [--cache-scope public]
-  sep2640 lock <dir|url> | --stdio "<cmd>" [--out skills-mcp.lock.json] [--server <id>] [--header "Key: Value"]
-  sep2640 verify <dir|url> | --stdio "<cmd>" [--lockfile skills-mcp.lock.json] [--frozen] [--header "Key: Value"] [--json] [--markdown] [--sarif <file>] [--junit <file>]
+  sep2640 lock <dir|url> | --stdio "<cmd>" [--out skills-mcp.lock.json] [--server <id>] [--header "Key: Value"] [--timeout 10000]
+  sep2640 verify <dir|url> | --stdio "<cmd>" [--lockfile skills-mcp.lock.json] [--frozen] [--header "Key: Value"] [--timeout 10000] [--json] [--markdown] [--sarif <file>] [--junit <file>]
   sep2640 diff <old.lock.json> <new.lock.json> [--json] [--markdown]
-  sep2640 probe <url> | --stdio "<cmd>" [--double-read] [--policy <file>] [--header "Key: Value"] [--json] [--sarif <file>] [--junit <file>]
-  sep2640 audit [--config <.mcp.json>] [--lock <file>] [--verify <file>] [--policy <file>] [--fail-on-collision] [--max-meta-tokens 2000] [--double-read] [--json] [--markdown] [--sarif <file>] [--junit <file>]
-  sep2640 pull <url> | --stdio "<cmd>" --out <dir> [--lockfile <file>] [--policy <file>] [--header "Key: Value"] [--json] [--sarif <file>]
+  sep2640 probe <url> | --stdio "<cmd>" [--double-read] [--policy <file>] [--header "Key: Value"] [--timeout 10000] [--json] [--sarif <file>] [--junit <file>]
+  sep2640 audit [--config <.mcp.json>] [--lock <file>] [--verify <file>] [--policy <file>] [--fail-on-collision] [--max-meta-tokens 2000] [--double-read] [--timeout 10000] [--json] [--markdown] [--sarif <file>] [--junit <file>]
+  sep2640 pull <url> | --stdio "<cmd>" --out <dir> [--lockfile <file>] [--policy <file>] [--header "Key: Value"] [--timeout 10000] [--json] [--sarif <file>]
   sep2640 policy init [--preset standard|strict|enterprise] [--out sep2640.policy.json]
+  sep2640 explain [RULE_ID] [--list] [--json]
+  sep2640 doctor [dir] [--json]
   sep2640 serve [--dir <skills-dir>] [--watch] [--port 4050 | --stdio] [--fault <mode>] [--no-directory-read]
   sep2640 init <skill-name> [--dir .] [--template workflow|api-guide|code-review] [--with-server-snippet] [--overwrite]
 
@@ -68,8 +89,25 @@ function parseFlags(argv: string[]): ParsedFlags {
   const headersList: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i]!;
+    if (token === "--") {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
     if (token.startsWith("--")) {
-      const key = token.slice(2);
+      const body = token.slice(2);
+      const eqIdx = body.indexOf("=");
+      if (eqIdx > 0) {
+        const key = body.slice(0, eqIdx);
+        const val = body.slice(eqIdx + 1);
+        if (key === "header") headersList.push(val);
+        else flags[key] = val;
+        continue;
+      }
+      const key = body;
+      if (BOOLEAN_FLAGS.has(key)) {
+        flags[key] = true;
+        continue;
+      }
       const next = argv[i + 1];
       if (next && !next.startsWith("--")) {
         if (key === "header") {
@@ -83,11 +121,19 @@ function parseFlags(argv: string[]): ParsedFlags {
       }
     } else if (token === "-h") {
       flags["help"] = true;
+    } else if (token === "-v") {
+      flags["version"] = true;
     } else {
       positionals.push(token);
     }
   }
   return { positionals, flags, headersList };
+}
+
+function parseTimeoutFlag(raw: string | boolean | undefined): number | undefined {
+  if (typeof raw !== "string") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
 function writeReports(
@@ -136,15 +182,21 @@ async function resolveEntries(
   target: string | undefined,
   stdioCommand: string | undefined,
   serverFlag?: string,
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  timeoutMs?: number
 ) {
   if (stdioCommand) {
-    const probe = await probeSkillsServer({ stdioCommand, serverIdentity: serverFlag });
+    const probe = await probeSkillsServer({ stdioCommand, serverIdentity: serverFlag, timeoutMs });
     return { serverIdentity: probe.serverIdentity, entries: probe.entries };
   }
   const resolvedTarget = target ?? ".";
   if (isHttpUrl(resolvedTarget)) {
-    const probe = await probeSkillsServer({ url: resolvedTarget, serverIdentity: serverFlag, headers });
+    const probe = await probeSkillsServer({
+      url: resolvedTarget,
+      serverIdentity: serverFlag,
+      headers,
+      timeoutMs,
+    });
     return { serverIdentity: probe.serverIdentity, entries: probe.entries };
   }
   const manifest = await buildListSkillsManifest(resolvedTarget);
@@ -212,10 +264,55 @@ async function main(): Promise<void> {
   const command = args[0]!;
   const { positionals, flags, headersList } = parseFlags(args.slice(1));
   const headers = parseHeaders(headersList);
+  const timeoutMs = parseTimeoutFlag(flags.timeout);
 
   if (flags.help) {
     printHelp();
     process.exit(0);
+  }
+
+  if (command === "explain") {
+    const ruleId = positionals[0];
+    if (!ruleId || flags.list) {
+      if (flags.json) {
+        console.log(JSON.stringify(RULE_CATALOG, null, 2));
+      } else {
+        for (const r of RULE_CATALOG) {
+          console.log(`${r.id.padEnd(10)} [${r.defaultSeverity.padEnd(7)}] (${r.category}) ${r.summary}`);
+        }
+      }
+      return;
+    }
+    const doc = lookupRule(ruleId);
+    if (!doc) {
+      console.error(`Unknown rule "${ruleId}". Run \`sep2640 explain --list\` to see all documented rules.`);
+      process.exit(2);
+    }
+    if (flags.json) {
+      console.log(JSON.stringify(doc, null, 2));
+    } else {
+      console.log(`${doc.id} (${doc.defaultSeverity}, ${doc.category})`);
+      console.log(`Summary:     ${doc.summary}`);
+      console.log(`Remediation: ${doc.remediation}`);
+      if (doc.specRef) console.log(`Spec Ref:    ${doc.specRef}`);
+    }
+    return;
+  }
+
+  if (command === "doctor") {
+    const report = runDoctor(positionals[0] ?? ".");
+    if (flags.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(`sep2640 doctor (${report.cwd}): ${report.passed ? "HEALTHY" : "ISSUES FOUND"}`);
+      for (const c of report.checks) {
+        const icon =
+          c.status === "pass" ? "✓" : c.status === "warn" ? "⚠" : c.status === "fail" ? "✗" : "-";
+        console.log(`  ${icon} ${c.label} — ${c.detail}`);
+        if (c.hint) console.log(`      ↳ ${c.hint}`);
+      }
+    }
+    process.exit(report.passed ? 0 : 1);
   }
 
   if (command === "lint") {
@@ -264,6 +361,7 @@ async function main(): Promise<void> {
 
     const report = await auditMcpFleet({
       configPath,
+      timeoutMs,
       policy: typeof flags.policy === "string" ? loadPolicy(flags.policy) : undefined,
       lockfileOut: typeof flags.lock === "string" ? flags.lock : undefined,
       verifyLockfilePath: typeof flags.verify === "string" ? flags.verify : undefined,
@@ -326,7 +424,8 @@ async function main(): Promise<void> {
       positionals[0],
       typeof flags.stdio === "string" ? flags.stdio : undefined,
       typeof flags.server === "string" ? flags.server : undefined,
-      headers
+      headers,
+      timeoutMs
     );
     const lock = await createLockfileFromEntries(serverIdentity, entries);
     writeLockfile(outPath, lock);
@@ -341,7 +440,8 @@ async function main(): Promise<void> {
       positionals[0],
       typeof flags.stdio === "string" ? flags.stdio : undefined,
       typeof flags.server === "string" ? flags.server : undefined,
-      headers
+      headers,
+      timeoutMs
     );
     const actual = await createLockfileFromEntries(serverIdentity, entries);
     const diff = diffLockfiles(expected, actual);
@@ -391,6 +491,7 @@ async function main(): Promise<void> {
       url,
       stdioCommand,
       headers,
+      timeoutMs,
       checkRugPullDoubleRead: Boolean(flags["double-read"]),
     });
 
@@ -435,6 +536,7 @@ async function main(): Promise<void> {
       stdioCommand,
       outDir,
       headers,
+      timeoutMs,
       policy,
       lockfileOut: typeof flags.lockfile === "string" ? flags.lockfile : undefined,
     });

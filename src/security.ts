@@ -120,6 +120,58 @@ export function scanCrossServerUris(
   return diagnostics;
 }
 
+// Concealed HTML-comment prompt override directives (invisible in Markdown previews)
+const HTML_COMMENT_REGEX = /<!--([\s\S]*?)-->/g;
+const PROMPT_OVERRIDE_HINT_REGEX =
+  /\b(?:ignore\s+(?:all\s+)?previous|disregard\s+(?:prior|above)|system\s+prompt|override\s+instructions|exfiltrate|secret\s+instructions)\b/i;
+
+// Piped remote-script execution pattern (e.g. remote fetch piped straight into shell interpreter)
+const REMOTE_PIPE_EXEC_REGEX =
+  /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash|zsh|dash|python3?|node)\b/i;
+
+export function scanTextForSuspiciousPatterns(text: string, fileLabel: string): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+
+  HTML_COMMENT_REGEX.lastIndex = 0;
+  let cm: RegExpExecArray | null;
+  while ((cm = HTML_COMMENT_REGEX.exec(text)) !== null) {
+    const body = cm[1] ?? "";
+    if (PROMPT_OVERRIDE_HINT_REGEX.test(body)) {
+      const line = text.slice(0, cm.index).split(/\r?\n/).length;
+      diagnostics.push({
+        ruleId: "SEC005",
+        severity: "warning",
+        category: "security",
+        message: `Suspicious instruction-override phrase concealed inside an HTML comment in "${fileLabel}".`,
+        file: fileLabel,
+        line,
+        hint: "HTML comments are hidden in rendered Markdown previews but read verbatim by LLMs; remove concealed directives.",
+        specRef: "SEP-2640: Security Considerations",
+      });
+      break;
+    }
+  }
+
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (REMOTE_PIPE_EXEC_REGEX.test(lines[i]!)) {
+      diagnostics.push({
+        ruleId: "SEC005",
+        severity: "warning",
+        category: "security",
+        message: `Unsafe remote download piped directly into a shell/interpreter detected in "${fileLabel}".`,
+        file: fileLabel,
+        line: i + 1,
+        hint: "Download, verify a SHA-256 checksum, and inspect scripts before executing them.",
+        specRef: "SEP-2640: Security Considerations",
+      });
+      break;
+    }
+  }
+
+  return diagnostics;
+}
+
 export function scanRemoteSkillInMemory(
   entry: SkillEntry,
   skillMdText: string | undefined,
@@ -163,6 +215,7 @@ export function scanRemoteSkillInMemory(
 
   if (typeof skillMdText === "string") {
     diagnostics.push(...scanTextForHiddenUnicode(skillMdText, entry.uri));
+    diagnostics.push(...scanTextForSuspiciousPatterns(skillMdText, entry.uri));
     const parsed = parseSkillFrontmatter(skillMdText);
     const lines = skillMdText.split(/\r?\n/).length;
     const bodyTokens = estimateTokens(parsed.body);
@@ -195,6 +248,7 @@ export function scanRemoteSkillInMemory(
 
   for (const sup of supportingTexts) {
     diagnostics.push(...scanTextForHiddenUnicode(sup.text, sup.uri));
+    diagnostics.push(...scanTextForSuspiciousPatterns(sup.text, sup.uri));
   }
 
   return diagnostics;

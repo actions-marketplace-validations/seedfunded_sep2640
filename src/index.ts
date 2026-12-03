@@ -13,3 +13,5 @@ export * from "./policy.js";
 export * from "./fleet.js";
 export * from "./scaffold.js";
 export * from "./reporters.js";
+export * from "./rules.js";
+export * from "./doctor.js";

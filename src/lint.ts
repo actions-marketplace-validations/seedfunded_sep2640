@@ -13,6 +13,7 @@ import {
   estimateTokens,
   HIDDEN_UNICODE_REGEX,
   parseAllowedTools,
+  scanTextForSuspiciousPatterns,
 } from "./security.js";
 import {
   AGENT_SKILL_MAX_COMPATIBILITY_LENGTH,
@@ -251,6 +252,8 @@ export function lintSkillDirectory(
               break;
             }
           }
+
+          diagnostics.push(...scanTextForSuspiciousPatterns(contentWithoutLeadingBom, relPath));
         }
       }
     }
