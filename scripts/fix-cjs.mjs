@@ -25,6 +25,6 @@ if (fs.existsSync(cjsDir)) {
 }
 
 const cliPath = path.resolve("dist/esm/cli.js");
-if (fs.existsSync(cliPath)) {
+if (fs.existsSync(cliPath) && process.platform !== "win32") {
   fs.chmodSync(cliPath, 0o755);
 }

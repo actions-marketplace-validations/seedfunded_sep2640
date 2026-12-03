@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parseSkillFrontmatter } from "./frontmatter.js";
+import { isPathInside } from "./fs-utils.js";
 import { discoverSkillDirectories } from "./manifest.js";
 import {
   BROAD_TOOL_PATTERNS,
@@ -189,7 +190,7 @@ export function lintSkillDirectory(
         continue;
       }
 
-      if (realPath !== realRoot && !realPath.startsWith(realRoot + path.sep)) {
+      if (!isPathInside(realRoot, realPath)) {
         diagnostics.push({
           ruleId: "SEC006",
           severity: "error",
@@ -532,7 +533,7 @@ export function lintSkillDirectory(
     }
 
     const targetPath = path.resolve(realRoot, normalizedRef);
-    if (!targetPath.startsWith(realRoot + path.sep) && targetPath !== realRoot) {
+    if (!isPathInside(realRoot, targetPath)) {
       diagnostics.push({
         ruleId: "LINK001",
         severity: "error",
@@ -755,7 +756,7 @@ export function fixSkillDirectory(skillDir: string): AutoFixReport {
       } catch {
         continue;
       }
-      if (realPath !== realRoot && !realPath.startsWith(realRoot + path.sep)) continue;
+      if (!isPathInside(realRoot, realPath)) continue;
       const stat = fs.statSync(realPath);
       if (stat.isDirectory()) {
         walk(realPath, relPath);

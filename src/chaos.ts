@@ -7,11 +7,11 @@
  *  - Both Streamable HTTP (`startChaosSkillsServer`) AND Stdio NDJSON (`startStdioSkillsServer`)
  */
 
-import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import readline from "node:readline";
 import { sha256Digest, utf8ByteLength } from "./crypto.js";
+import { watchDirectoryRecursive } from "./fs-utils.js";
 import { buildSkillBundle, discoverSkillDirectories, type CompiledSkillBundle } from "./manifest.js";
 import {
   SEP2640_CLI_VERSION,
@@ -431,19 +431,15 @@ export async function startChaosSkillsServer(
   const port = options.port ?? 0;
   const { handleMessage, reload } = await createSkillsRpcHandler(options);
 
-  let watcher: fs.FSWatcher | undefined;
+  let watcher: { close: () => void } | undefined;
   let reloadTimer: NodeJS.Timeout | undefined;
   if (options.dir && options.watch) {
-    try {
-      watcher = fs.watch(options.dir, { recursive: true }, () => {
-        if (reloadTimer) clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(() => {
-          reload().catch(() => undefined);
-        }, 150);
-      });
-    } catch {
-      // Fallback if recursive fs.watch is unsupported on a platform
-    }
+    watcher = watchDirectoryRecursive(options.dir, () => {
+      if (reloadTimer) clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(() => {
+        reload().catch(() => undefined);
+      }, 150);
+    });
   }
 
   const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB request cap

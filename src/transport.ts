@@ -215,10 +215,15 @@ export function createStdioTransport(options: {
   if (!exe) {
     throw new Error("Empty stdio executable");
   }
+  const isWin = process.platform === "win32";
+  const needsWinShell =
+    isWin && !exe.includes("\\") && !exe.includes("/") && !exe.toLowerCase().endsWith(".exe");
   const child: ChildProcessWithoutNullStreams = spawn(exe, args, {
     cwd: options.cwd,
     env: options.env ? { ...process.env, ...options.env } : process.env,
     stdio: ["pipe", "pipe", "pipe"],
+    shell: needsWinShell,
+    windowsHide: true,
   });
 
   let reqId = 1;
@@ -322,7 +327,8 @@ export function createStdioTransport(options: {
         // ignore
       }
       if (!child.killed) {
-        child.kill("SIGTERM");
+        if (process.platform === "win32") child.kill();
+        else child.kill("SIGTERM");
       }
     },
   };

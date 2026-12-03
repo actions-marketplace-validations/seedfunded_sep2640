@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { sha256Digest } from "./crypto.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
+import { isPathInside } from "./fs-utils.js";
 import type {
   CacheScope,
   DirectoryEntry,
@@ -165,10 +166,7 @@ export async function buildSkillBundle(
 
       const absPath = path.join(currentDir, dirent.name);
       const realPath = fs.realpathSync(absPath);
-      if (
-        realPath !== resolvedRoot &&
-        !realPath.startsWith(resolvedRoot + path.sep)
-      ) {
+      if (!isPathInside(resolvedRoot, realPath)) {
         throw new Error(
           `Symlink escapes skill root: ${absPath} -> ${realPath}`
         );

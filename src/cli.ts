@@ -10,6 +10,7 @@ import path from "node:path";
 import { ALL_CHAOS_FAULTS, startChaosSkillsServer, startStdioSkillsServer } from "./chaos.js";
 import { runDoctor } from "./doctor.js";
 import { auditMcpFleet, formatFleetAuditMarkdown } from "./fleet.js";
+import { watchDirectoryRecursive } from "./fs-utils.js";
 import { fixPath, lintPath } from "./lint.js";
 import {
   createLockfileFromEntries,
@@ -321,7 +322,7 @@ async function main(): Promise<void> {
     if (flags.watch) {
       console.log(`\nWatching ${path.resolve(target)} for changes...`);
       let timer: NodeJS.Timeout | undefined;
-      fs.watch(path.resolve(target), { recursive: true }, () => {
+      watchDirectoryRecursive(target, () => {
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
           console.log("\n--- Re-linting ---");

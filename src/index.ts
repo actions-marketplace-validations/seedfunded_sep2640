@@ -15,3 +15,4 @@ export * from "./scaffold.js";
 export * from "./reporters.js";
 export * from "./rules.js";
 export * from "./doctor.js";
+export * from "./fs-utils.js";

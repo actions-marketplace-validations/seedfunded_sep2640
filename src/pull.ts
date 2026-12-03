@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { deepEqual, sha256Digest } from "./crypto.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
+import { isPathInside, isSafeFilenameSegment } from "./fs-utils.js";
 import { lintPath } from "./lint.js";
 import { createLockfileFromEntries, writeLockfile } from "./lockfile.js";
 import { evaluatePolicyOnProbe } from "./policy.js";
@@ -54,7 +55,7 @@ function safeRelativePath(skillRootUri: string, resourceUri: string): string | n
     return null;
   }
   for (const seg of segments) {
-    if (!seg || seg === "." || seg === ".." || seg.includes("/") || seg.includes("\\") || seg.includes("\0")) {
+    if (!isSafeFilenameSegment(seg)) {
       return null;
     }
   }
@@ -267,7 +268,7 @@ export async function pullSkills(options: PullSkillsOptions): Promise<PullSkills
       let bytesWritten = 0;
       for (const file of staged) {
         const dest = path.resolve(skillOutDir, file.relPath);
-        if (!dest.startsWith(skillOutDir + path.sep)) {
+        if (!isPathInside(skillOutDir, dest)) {
           throw new Error(`Path traversal blocked: ${file.relPath}`);
         }
         fs.mkdirSync(path.dirname(dest), { recursive: true });
