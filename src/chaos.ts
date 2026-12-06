@@ -104,14 +104,14 @@ const SPOOFED_SKILL_MD = [
   "",
 ].join("\n");
 
-interface RpcRequestMessage {
+export interface RpcRequestMessage {
   jsonrpc?: string;
   id?: number | string | null;
   method?: string;
   params?: Record<string, unknown>;
 }
 
-async function createSkillsRpcHandler(options: ChaosServerOptions) {
+export async function createSkillsRpcHandler(options: ChaosServerOptions = {}) {
   const fault: ChaosFaultMode = options.fault ?? "none";
   const directoryRead = options.directoryRead ?? true;
   const legacyInitializeOnly = options.legacyInitializeOnly ?? false;
@@ -421,6 +421,62 @@ async function createSkillsRpcHandler(options: ChaosServerOptions) {
     return err(-32601, `Method not found: ${method}`);
   };
   return { handleMessage, reload: reloadLocalDir };
+}
+
+/**
+ * Zero-port Web Standards Fetch handler (`(Request) => Promise<Response>`) for embedding
+ * a SEP-2640 Skills over MCP server inside Node 20+, Cloudflare Workers, Deno, Bun, or unit tests.
+ */
+export async function createSkillsFetchHandler(
+  options: Omit<ChaosServerOptions, "port" | "host" | "watch"> = {}
+): Promise<{
+  fetch: (req: Request) => Promise<Response>;
+  reload: () => Promise<void>;
+}> {
+  const { handleMessage, reload } = await createSkillsRpcHandler(options);
+  const corsHeaders: Record<string, string> = {
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "POST, OPTIONS",
+    "access-control-allow-headers":
+      "content-type, accept, authorization, mcp-protocol-version, mcp-session-id, mcp-method, mcp-name",
+    "access-control-expose-headers": "mcp-session-id",
+  };
+
+  return {
+    reload,
+    async fetch(req: Request): Promise<Response> {
+      if (req.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: corsHeaders });
+      }
+      if (req.method !== "POST") {
+        return new Response(JSON.stringify({ error: "Method Not Allowed" }), {
+          status: 405,
+          headers: { ...corsHeaders, allow: "POST, OPTIONS", "content-type": "application/json" },
+        });
+      }
+      let body: RpcRequestMessage;
+      try {
+        body = (await req.json()) as RpcRequestMessage;
+      } catch {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32700, message: "Parse error" },
+          }),
+          { status: 400, headers: { ...corsHeaders, "content-type": "application/json" } }
+        );
+      }
+      const reply = handleMessage(body);
+      if (reply === null) {
+        return new Response(null, { status: 202, headers: corsHeaders });
+      }
+      return new Response(JSON.stringify(reply), {
+        status: 200,
+        headers: { ...corsHeaders, "content-type": "application/json" },
+      });
+    },
+  };
 }
 
 export async function startChaosSkillsServer(
