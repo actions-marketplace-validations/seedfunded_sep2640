@@ -30,7 +30,7 @@ Before modifying any code or starting a task, read these files in order—never 
 npm install
 npm run typecheck     # tsc --noEmit -p tsconfig.json
 npm run build         # Dual ESM (dist/esm) + CJS (dist/cjs) via scripts/fix-cjs.mjs
-npm test              # Builds and runs all node --test dist/esm/test/*.test.js suites
+npm test              # Builds and runs all node --test dist/esm/test suites
 npm run bench         # Runs scripts/bench.mjs performance benchmarks
 npm pack --dry-run    # Verifies npm tarball contents (dist/, README.md, LICENSE, CHANGELOG.md)
 ```
