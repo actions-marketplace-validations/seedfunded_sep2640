@@ -2,6 +2,19 @@
 
 All notable changes to `sep2640` will be documented in this file.
 
+## [1.6.0] - 2026-12-07
+
+### Added
+- **Zero-Port Web Standards Skills Server (`createSkillsFetchHandler` & `createSkillsRpcHandler` in `src/chaos.ts`):** Embeds a SEP-2640 MCP Skills endpoint directly in Node 20+, Cloudflare Workers, Deno, Bun, or zero-port unit tests using standard `Request` / `Response` with CORS preflight and `reload()`.
+- **Project Config Scaffolding (`sep2640 config init` & `createDefaultProjectConfig`):** Generates a starter `sep2640.config.json` from `standard`, `strict`, or `enterprise` presets.
+- **Permanent Engineering Knowledge Base (`AGENTS.md`, `docs/`):** Added repository architecture docs, ADRs, known-issues tracking, and development continuity logs.
+
+### Fixed
+- **Remote Policy Parity & Strict Schema Validation (`src/policy.ts`):** Enforced `maxMetadataTokens` (`POLICY004`), `allowNestedSkills` (`POLICY007`), and `allowCrossServerUris` (`POLICY008`) on remote `probe`/`pull` reports, and added `validatePolicyObject()` to reject mistyped JSON policy values (e.g. string `"false"` or `"64"`).
+- **Symlink-Cycle Protection & Manifest Limit Guards (`src/manifest.ts`, `src/lint.ts`):** Added `visitedDirs` cycle tracking across `buildSkillBundle`, `lintSkillDirectory`, and `fixSkillDirectory`, guarded broken symlinks with contextual errors, and enforced SEP-2640 `512`-file / `16 MiB` limits before reading files into memory.
+- **Fleet Invalid-URL Safety & Lockfile Reuse (`src/fleet.ts`):** Guarded `new URL()` so unexpanded/invalid URLs report cleanly as unreachable instead of crashing `auditMcpFleet`, and delegated `createFleetLockfile` to `mergeLockfiles`.
+- **Doctor Config Parity, Empty-Dir Lint UX & Cross-Node CI (`src/doctor.ts`, `src/cli.ts`, `scripts/run-tests.mjs`):** Forwarded `sep2640.config.json` rules/strict/ignoreSkills into `runDoctor`, added an actionable message when `lint` finds 0 skills, and added `scripts/run-tests.mjs` for 9/9 green CI across Ubuntu, macOS, and Windows on Node 20, 22, and 24.
+
 ## [1.5.0] - 2026-12-06
 
 ### Added

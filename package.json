@@ -1,6 +1,6 @@
 {
   "name": "sep2640",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Zero-dependency Skills over MCP (SEP-2640) spec linter, SHA-256 anti-rug-pull lockfile, live wire prober, adversarial chaos fixture server, SARIF security auditor, and skill scaffolder.",
   "keywords": [
     "mcp",
