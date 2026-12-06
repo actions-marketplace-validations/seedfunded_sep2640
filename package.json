@@ -84,7 +84,7 @@
     "build:cjs": "tsc -p tsconfig.cjs.json && node scripts/fix-cjs.mjs",
     "build": "npm run build:esm && npm run build:cjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "npm run build && node --test dist/esm/test",
+    "test": "npm run build && node scripts/run-tests.mjs",
     "bench": "npm run build && node scripts/bench.mjs"
   },
   "dependencies": {},
