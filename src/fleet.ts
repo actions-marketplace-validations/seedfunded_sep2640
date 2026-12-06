@@ -8,19 +8,23 @@
  */
 
 import fs from "node:fs";
-import { createLockfileFromEntries, diffLockfiles, readLockfile, writeLockfile } from "./lockfile.js";
+import {
+  createLockfileFromEntries,
+  diffLockfiles,
+  mergeLockfiles,
+  readLockfile,
+  writeLockfile,
+} from "./lockfile.js";
 import { evaluatePolicyOnProbe } from "./policy.js";
 import { probeSkillsServer } from "./probe.js";
 import { estimateTokens } from "./security.js";
-import {
-  SEP2640_EXTENSION_ID,
-  SEP2640_PROTOCOL_REVISION,
-  type Diagnostic,
-  type LockfileDiffReport,
-  type ProbeReport,
-  type Sep2640Policy,
-  type SkillEntry,
-  type SkillsLockfile,
+import type {
+  Diagnostic,
+  LockfileDiffReport,
+  ProbeReport,
+  Sep2640Policy,
+  SkillEntry,
+  SkillsLockfile,
 } from "./types.js";
 
 export interface McpServerConfigEntry {
@@ -171,24 +175,23 @@ export function parseMcpConfigFile(configPath: string): McpServerConfigEntry[] {
   return entries;
 }
 
+function safeHttpServerIdentity(url: string, fallbackName: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin + parsed.pathname;
+  } catch {
+    return `http:${fallbackName}`;
+  }
+}
+
 export async function createFleetLockfile(
   serverEntries: Array<{ serverIdentity: string; entries: SkillEntry[] }>,
   nowIso: string = new Date().toISOString()
 ): Promise<SkillsLockfile> {
-  const combined: SkillsLockfile = {
-    lockfileVersion: 1,
-    spec: SEP2640_EXTENSION_ID,
-    protocolRevision: SEP2640_PROTOCOL_REVISION,
-    generatedAt: nowIso,
-    skills: {},
-  };
-
-  for (const item of serverEntries) {
-    const partial = await createLockfileFromEntries(item.serverIdentity, item.entries, nowIso);
-    Object.assign(combined.skills, partial.skills);
-  }
-
-  return combined;
+  const partials = await Promise.all(
+    serverEntries.map((item) => createLockfileFromEntries(item.serverIdentity, item.entries, nowIso))
+  );
+  return mergeLockfiles(partials, nowIso);
 }
 
 export async function auditMcpFleet(options: FleetAuditOptions): Promise<FleetAuditReport> {
@@ -209,7 +212,7 @@ export async function auditMcpFleet(options: FleetAuditOptions): Promise<FleetAu
         headers: srv.headers,
         timeoutMs: options.timeoutMs,
         checkRugPullDoubleRead: options.checkRugPullDoubleRead,
-        serverIdentity: srv.url ? new URL(srv.url).origin + new URL(srv.url).pathname : `stdio:${srv.name}`,
+        serverIdentity: srv.url ? safeHttpServerIdentity(srv.url, srv.name) : `stdio:${srv.name}`,
       });
 
       const reachable = !report.diagnostics.some((d) => d.ruleId === "WIRE000");

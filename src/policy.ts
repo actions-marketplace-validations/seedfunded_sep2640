@@ -6,7 +6,7 @@
  */
 
 import fs from "node:fs";
-import { parseAllowedTools } from "./security.js";
+import { estimateTokens, parseAllowedTools } from "./security.js";
 import type {
   Diagnostic,
   LintBatchReport,
@@ -60,13 +60,54 @@ export function getPolicyPreset(name: PolicyPresetName): Sep2640Policy {
   return structuredClone(POLICY_PRESETS[name]);
 }
 
+const BOOLEAN_POLICY_KEYS = [
+  "allowDynamic",
+  "allowNestedSkills",
+  "allowCrossServerUris",
+  "requireDirectoryRead",
+  "requireLicense",
+] as const;
+
+const NUMBER_POLICY_KEYS = [
+  "maxFiles",
+  "maxBytes",
+  "maxBodyTokens",
+  "maxMetadataTokens",
+] as const;
+
+export function validatePolicyObject(raw: unknown, sourceLabel: string): Sep2640Policy {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`Invalid policy JSON in ${sourceLabel}: expected an object.`);
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of BOOLEAN_POLICY_KEYS) {
+    if (obj[key] !== undefined && typeof obj[key] !== "boolean") {
+      throw new Error(`Invalid policy field "${key}" in ${sourceLabel}: expected boolean, got ${typeof obj[key]}.`);
+    }
+  }
+  for (const key of NUMBER_POLICY_KEYS) {
+    if (
+      obj[key] !== undefined &&
+      (typeof obj[key] !== "number" || !Number.isFinite(obj[key]) || (obj[key] as number) < 0)
+    ) {
+      throw new Error(`Invalid policy field "${key}" in ${sourceLabel}: expected non-negative number.`);
+    }
+  }
+  if (obj.denyAllowedTools !== undefined) {
+    if (
+      !Array.isArray(obj.denyAllowedTools) ||
+      !obj.denyAllowedTools.every((item) => typeof item === "string")
+    ) {
+      throw new Error(`Invalid policy field "denyAllowedTools" in ${sourceLabel}: expected string[].`);
+    }
+  }
+  return obj as Sep2640Policy;
+}
+
 export function loadPolicy(policyPath: string): Sep2640Policy {
   const raw = fs.readFileSync(policyPath, "utf8");
   const parsed = JSON.parse(raw) as unknown;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`Invalid policy JSON in ${policyPath}`);
-  }
-  return parsed as Sep2640Policy;
+  return validatePolicyObject(parsed, policyPath);
 }
 
 function matchesToolPattern(tool: string, pattern: string): boolean {
@@ -247,6 +288,21 @@ export function evaluatePolicyOnProbe(
       }
     }
 
+    if (policy.maxMetadataTokens !== undefined) {
+      const metaTokens = estimateTokens(
+        `${entry.frontmatter?.name ?? ""} ${entry.frontmatter?.description ?? ""}`
+      );
+      if (metaTokens > policy.maxMetadataTokens) {
+        diagnostics.push({
+          ruleId: "POLICY004",
+          severity: "error",
+          category: "policy",
+          message: `Policy violation: skill "${label}" metadata is ~${metaTokens} tokens (policy maxMetadataTokens=${policy.maxMetadataTokens}).`,
+          file: entry.uri,
+        });
+      }
+    }
+
     if (policy.requireLicense) {
       const lic = entry.frontmatter?.license;
       if (typeof lic !== "string" || lic.trim() === "") {
@@ -273,6 +329,35 @@ export function evaluatePolicyOnProbe(
             file: entry.uri,
           });
         }
+      }
+    }
+  }
+
+  if (policy.allowNestedSkills === false) {
+    for (const d of report.diagnostics) {
+      if (d.ruleId === "SEC004") {
+        diagnostics.push({
+          ruleId: "POLICY007",
+          severity: "error",
+          category: "policy",
+          message: `Policy violation: remote skill contains nested SKILL.md (${d.file ?? report.target}), disallowed by allowNestedSkills=false.`,
+          file: d.file ?? report.target,
+        });
+      }
+    }
+  }
+
+  if (policy.allowCrossServerUris === false) {
+    for (const d of report.diagnostics) {
+      if (d.ruleId === "SEC003") {
+        diagnostics.push({
+          ruleId: "POLICY008",
+          severity: "error",
+          category: "policy",
+          message: `Policy violation: remote skill references cross-server URI (${d.file ?? report.target}), disallowed by allowCrossServerUris=false.`,
+          file: d.file ?? report.target,
+          line: d.line,
+        });
       }
     }
   }
