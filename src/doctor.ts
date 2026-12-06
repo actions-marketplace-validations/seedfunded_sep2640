@@ -6,6 +6,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { loadProjectConfig } from "./config.js";
 import { parseMcpConfigFile } from "./fleet.js";
 import { lintPath } from "./lint.js";
 import { readLockfile } from "./lockfile.js";
@@ -40,6 +41,34 @@ export function runDoctor(rootDir: string = "."): DoctorReport {
     detail: `Node ${process.version}, crypto.subtle=${hasSubtle}`,
     hint: major < 20 ? "Upgrade to Node 20+ for built-in Web Crypto and fetch." : undefined,
   });
+
+  // 1b. Project config (sep2640.config.json or package.json#sep2640)
+  try {
+    const loadedCfg = loadProjectConfig(cwd);
+    if (loadedCfg.source) {
+      const ruleCount = Object.keys(loadedCfg.config.rules ?? {}).length;
+      checks.push({
+        id: "project-config",
+        label: `Project config (${path.basename(loadedCfg.source)})`,
+        status: "pass",
+        detail: `Loaded (${ruleCount} rule override(s), strict=${Boolean(loadedCfg.config.strict)}).`,
+      });
+    } else {
+      checks.push({
+        id: "project-config",
+        label: "Project config (sep2640.config.json)",
+        status: "skip",
+        detail: "Not present (using built-in defaults).",
+      });
+    }
+  } catch (err) {
+    checks.push({
+      id: "project-config",
+      label: "Project config (sep2640.config.json)",
+      status: "fail",
+      detail: err instanceof Error ? err.message : String(err),
+    });
+  }
 
   // 2. MCP config discovery & syntax/secret hygiene
   const configCandidates = [".mcp.json", ".vscode/mcp.json", "mcp.json"];

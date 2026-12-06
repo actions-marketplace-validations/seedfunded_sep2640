@@ -63,6 +63,25 @@ export async function createLockfileFromEntries(
   };
 }
 
+export function mergeLockfiles(
+  lockfiles: SkillsLockfile[],
+  nowIso: string = new Date().toISOString()
+): SkillsLockfile {
+  const skills: Record<string, LockfileSkillRecord> = {};
+  for (const lf of lockfiles) {
+    for (const [k, v] of Object.entries(lf.skills)) {
+      skills[k] = v;
+    }
+  }
+  return {
+    lockfileVersion: 1,
+    spec: SEP2640_EXTENSION_ID,
+    protocolRevision: SEP2640_PROTOCOL_REVISION,
+    generatedAt: nowIso,
+    skills,
+  };
+}
+
 export function serializeLockfile(lockfile: SkillsLockfile): string {
   const orderedSkills: Record<string, LockfileSkillRecord> = {};
   for (const key of Object.keys(lockfile.skills).sort()) {

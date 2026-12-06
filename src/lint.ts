@@ -6,6 +6,12 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import {
+  applyRuleOverrides,
+  filterInlineSuppressed,
+  parseInlineSuppressions,
+  type RuleOverrideLevel,
+} from "./config.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
 import { isPathInside } from "./fs-utils.js";
 import { discoverSkillDirectories } from "./manifest.js";
@@ -14,6 +20,7 @@ import {
   estimateTokens,
   HIDDEN_UNICODE_REGEX,
   parseAllowedTools,
+  scanCrossServerUris,
   scanTextForSuspiciousPatterns,
 } from "./security.js";
 import {
@@ -34,9 +41,27 @@ import {
 const IGNORED_NAMES = new Set([".DS_Store", "Thumbs.db", ".git", "node_modules"]);
 const SKILL_NAME_REGEX = /^[\p{Ll}\p{Nd}]+(?:-[\p{Ll}\p{Nd}]+)*$/u;
 
+export interface SkillLintContext {
+  skillDir: string;
+  skillName: string;
+  skillMdContent: string;
+  frontmatter?: SkillFrontmatter;
+  body: string;
+  bodyStartLine: number;
+  files: string[];
+}
+
+export interface LintRulePlugin {
+  id: string;
+  check(ctx: SkillLintContext): Diagnostic[];
+}
+
 export interface LintOptions {
   strict?: boolean;
   includeHidden?: boolean;
+  rules?: Record<string, RuleOverrideLevel>;
+  customRules?: LintRulePlugin[];
+  ignoreSkills?: string[];
 }
 
 function extractRelativeReferences(markdown: string): { ref: string; line: number }[] {
@@ -79,31 +104,31 @@ function extractRelativeReferences(markdown: string): { ref: string; line: numbe
   return refs;
 }
 
-function extractCrossServerUris(markdown: string, ownName: string): { uri: string; line: number }[] {
-  const found: { uri: string; line: number }[] = [];
+function findUnclosedCodeFenceLine(markdown: string): number | null {
   const lines = markdown.split(/\r?\n/);
-  const uriRegex = /\b(?:skill|mcp):\/\/[^\s`'")>\]]+/g;
-  let inFence = false;
+  let openFenceChar: "`" | "~" | null = null;
+  let openLine = -1;
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (/^\s*(?:```|~~~)/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    let m: RegExpExecArray | null;
-    uriRegex.lastIndex = 0;
-    while ((m = uriRegex.exec(line)) !== null) {
-      const uri = m[0]!;
+    const trimmed = lines[i]!.trimStart();
+    if (!openFenceChar) {
+      if (trimmed.startsWith("```")) {
+        openFenceChar = "`";
+        openLine = i + 1;
+      } else if (trimmed.startsWith("~~~")) {
+        openFenceChar = "~";
+        openLine = i + 1;
+      }
+    } else {
       if (
-        uri.startsWith("mcp://") ||
-        (ownName && !uri.startsWith(`skill://${ownName}/`) && uri !== `skill://${ownName}`)
+        (openFenceChar === "`" && /^`{3,}\s*$/.test(trimmed)) ||
+        (openFenceChar === "~" && /^~{3,}\s*$/.test(trimmed))
       ) {
-        found.push({ uri, line: i + 1 });
+        openFenceChar = null;
+        openLine = -1;
       }
     }
   }
-  return found;
+  return openFenceChar ? openLine : null;
 }
 
 
@@ -573,19 +598,23 @@ export function lintSkillDirectory(
     }
   }
 
-  const crossUris = extractCrossServerUris(parsed.body, skillName);
-  for (const { uri, line } of crossUris) {
+  const unclosedFenceLine = findUnclosedCodeFenceLine(parsed.body);
+  if (unclosedFenceLine !== null) {
     diagnostics.push({
-      ruleId: "SEC003",
+      ruleId: "SPEC016",
       severity: "warning",
-      category: "security",
-      message: `Cross-skill or cross-server URI "${uri}" referenced in SKILL.md.`,
+      category: "spec",
+      message: `Unclosed Markdown code fence opened at line ${parsed.bodyStartLine + unclosedFenceLine - 1} in SKILL.md.`,
       file: "SKILL.md",
-      line: parsed.bodyStartLine + line - 1,
-      hint: "Per SEP-2640, cross-server resource reads require explicit per-call user approval naming both servers.",
-      specRef: "SEP-2640: Security Considerations",
+      line: parsed.bodyStartLine + unclosedFenceLine - 1,
+      hint: "Close every opening ``` or ~~~ fence so downstream instructions are not swallowed as code.",
+      specRef: "Agent Skills: Body content",
     });
   }
+
+  diagnostics.push(
+    ...scanCrossServerUris(parsed.body, skillName, "SKILL.md", parsed.bodyStartLine)
+  );
 
   const orphanFiles: string[] = [];
   for (const relFile of allRelativeFiles) {
@@ -605,10 +634,30 @@ export function lintSkillDirectory(
     });
   }
 
+  // Run extensible custom rule plugins when provided
+  if (options.customRules && options.customRules.length > 0) {
+    const ctx: SkillLintContext = {
+      skillDir: realRoot,
+      skillName,
+      skillMdContent,
+      frontmatter,
+      body: parsed.body,
+      bodyStartLine: parsed.bodyStartLine,
+      files: [...allRelativeFiles].sort(),
+    };
+    for (const plugin of options.customRules) {
+      diagnostics.push(...plugin.check(ctx));
+    }
+  }
+
+  const suppressions = parseInlineSuppressions(skillMdContent);
+  const afterInline = filterInlineSuppressed(diagnostics, suppressions);
+  const finalDiagnostics = applyRuleOverrides(afterInline, options.rules);
+
   return finalizeReport(
     realRoot,
     skillName,
-    diagnostics,
+    finalDiagnostics,
     {
       fileCount,
       totalBytes,
@@ -654,7 +703,10 @@ function finalizeReport(
 }
 
 export function lintPath(targetPath: string, options: LintOptions = {}): LintBatchReport {
-  const dirs = discoverSkillDirectories(targetPath);
+  const ignoreSet = new Set(options.ignoreSkills ?? []);
+  const dirs = discoverSkillDirectories(targetPath).filter(
+    (dir) => !ignoreSet.has(path.basename(dir))
+  );
   const skills = dirs.map((dir) => lintSkillDirectory(dir, options));
   let errorCount = 0;
   let warningCount = 0;

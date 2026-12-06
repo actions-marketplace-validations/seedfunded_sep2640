@@ -2,12 +2,17 @@
 /**
  * sep2640 CLI — Skills over MCP (SEP-2640) Spec Linter, Auto-Fixer, SHA-256 Lockfile,
  * Dual-Era HTTP/Stdio Wire Prober, Fleet Config Auditor, Verified Pull, Org Policy Gate,
- * Rule Explainer, Project Doctor, Local/Chaos Skill Server, and Scaffolder.
+ * Project Config Loader, Rule Explainer, Project Doctor, Local/Chaos Skill Server, and Scaffolder.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { ALL_CHAOS_FAULTS, startChaosSkillsServer, startStdioSkillsServer } from "./chaos.js";
+import {
+  applyRuleOverrides,
+  loadProjectConfig,
+  type LoadedProjectConfig,
+} from "./config.js";
 import { runDoctor } from "./doctor.js";
 import { auditMcpFleet, formatFleetAuditMarkdown } from "./fleet.js";
 import { watchDirectoryRecursive } from "./fs-utils.js";
@@ -31,6 +36,7 @@ import { probeSkillsServer } from "./probe.js";
 import { pullSkills } from "./pull.js";
 import {
   diagnosticsToJunitXml,
+  formatDiagnosticsGitHub,
   formatDiagnosticsTerminal,
   toSarif,
 } from "./reporters.js";
@@ -46,6 +52,7 @@ const BOOLEAN_FLAGS = new Set([
   "watch",
   "json",
   "markdown",
+  "github",
   "frozen",
   "double-read",
   "fail-on-collision",
@@ -59,19 +66,22 @@ function printHelp(): void {
   console.log(`sep2640 v${SEP2640_CLI_VERSION} — Skills over MCP (SEP-2640) Linter, Lockfile, Prober, Fleet Auditor, Pull, Policy, Doctor & Server
 
 Usage:
-  sep2640 lint <dir> [--fix] [--strict] [--watch] [--policy <file>] [--json] [--sarif <file>] [--junit <file>]
+  sep2640 lint <dir> [--fix] [--strict] [--watch] [--policy <file>] [--config-file <file>] [--json] [--github] [--sarif <file>] [--junit <file>]
   sep2640 manifest <dir> [--out <file>] [--scheme skill] [--ttl 300000] [--cache-scope public]
   sep2640 lock <dir|url> | --stdio "<cmd>" [--out skills-mcp.lock.json] [--server <id>] [--header "Key: Value"] [--timeout 10000]
-  sep2640 verify <dir|url> | --stdio "<cmd>" [--lockfile skills-mcp.lock.json] [--frozen] [--header "Key: Value"] [--timeout 10000] [--json] [--markdown] [--sarif <file>] [--junit <file>]
+  sep2640 verify <dir|url> | --stdio "<cmd>" [--lockfile skills-mcp.lock.json] [--frozen] [--header "Key: Value"] [--timeout 10000] [--json] [--markdown] [--github] [--sarif <file>] [--junit <file>]
   sep2640 diff <old.lock.json> <new.lock.json> [--json] [--markdown]
-  sep2640 probe <url> | --stdio "<cmd>" [--double-read] [--policy <file>] [--header "Key: Value"] [--timeout 10000] [--json] [--sarif <file>] [--junit <file>]
-  sep2640 audit [--config <.mcp.json>] [--lock <file>] [--verify <file>] [--policy <file>] [--fail-on-collision] [--max-meta-tokens 2000] [--double-read] [--timeout 10000] [--json] [--markdown] [--sarif <file>] [--junit <file>]
-  sep2640 pull <url> | --stdio "<cmd>" --out <dir> [--lockfile <file>] [--policy <file>] [--header "Key: Value"] [--timeout 10000] [--json] [--sarif <file>]
+  sep2640 probe <url> | --stdio "<cmd>" [--double-read] [--policy <file>] [--config-file <file>] [--header "Key: Value"] [--timeout 10000] [--json] [--github] [--sarif <file>] [--junit <file>]
+  sep2640 audit [--config <.mcp.json>] [--lock <file>] [--verify <file>] [--policy <file>] [--config-file <file>] [--fail-on-collision] [--max-meta-tokens 2000] [--double-read] [--timeout 10000] [--json] [--markdown] [--github] [--sarif <file>] [--junit <file>]
+  sep2640 pull <url> | --stdio "<cmd>" --out <dir> [--lockfile <file>] [--policy <file>] [--config-file <file>] [--header "Key: Value"] [--timeout 10000] [--json] [--github] [--sarif <file>]
   sep2640 policy init [--preset standard|strict|enterprise] [--out sep2640.policy.json]
   sep2640 explain [RULE_ID] [--list] [--json]
   sep2640 doctor [dir] [--json]
   sep2640 serve [--dir <skills-dir>] [--watch] [--port 4050 | --stdio] [--fault <mode>] [--no-directory-read]
   sep2640 init <skill-name> [--dir .] [--template workflow|api-guide|code-review] [--with-server-snippet] [--overwrite]
+
+Project configuration:
+  Auto-loads sep2640.config.json or package.json#sep2640 when present (override with --config-file <path>).
 
 Chaos fault modes for 'serve --fault':
   ${ALL_CHAOS_FAULTS.join(", ")}
@@ -153,6 +163,9 @@ function writeReports(
   if (typeof flags.junit === "string") {
     fs.writeFileSync(flags.junit, diagnosticsToJunitXml(suiteName, diagnostics, checks), "utf8");
   }
+  if (flags.github && diagnostics.length > 0) {
+    console.log(formatDiagnosticsGitHub(diagnostics));
+  }
 }
 
 function isHttpUrl(target: string): boolean {
@@ -207,10 +220,14 @@ async function resolveEntries(
   };
 }
 
-function runLintOnce(target: string, flags: Record<string, string | boolean>): boolean {
+function runLintOnce(
+  target: string,
+  flags: Record<string, string | boolean>,
+  project: LoadedProjectConfig
+): boolean {
   if (flags.fix) {
     const fixRes = fixPath(target);
-    if (!flags.json && fixRes.filesModified > 0) {
+    if (!flags.json && !flags.github && fixRes.filesModified > 0) {
       console.log(`Auto-fixed ${fixRes.filesModified} file(s):`);
       for (const c of fixRes.changes) {
         console.log(`  ✎ ${c.file}: ${c.fixes.join(", ")}`);
@@ -218,13 +235,20 @@ function runLintOnce(target: string, flags: Record<string, string | boolean>): b
     }
   }
 
-  const report = lintPath(target, { strict: Boolean(flags.strict) });
-  const allDiags = report.skills.flatMap((s) => s.diagnostics);
+  const strict = Boolean(flags.strict || project.config.strict);
+  const report = lintPath(target, {
+    strict,
+    rules: project.config.rules,
+    ignoreSkills: project.config.ignoreSkills,
+  });
+  let allDiags = report.skills.flatMap((s) => s.diagnostics);
   let passed = report.valid;
 
-  if (typeof flags.policy === "string") {
-    const policyRes = evaluatePolicyOnLint(report, loadPolicy(flags.policy));
-    allDiags.push(...policyRes.diagnostics);
+  const activePolicy =
+    typeof flags.policy === "string" ? loadPolicy(flags.policy) : project.resolvedPolicy;
+  if (activePolicy) {
+    const policyRes = evaluatePolicyOnLint(report, activePolicy);
+    allDiags = applyRuleOverrides([...allDiags, ...policyRes.diagnostics], project.config.rules);
     passed = passed && policyRes.passed;
   }
 
@@ -232,7 +256,7 @@ function runLintOnce(target: string, flags: Record<string, string | boolean>): b
 
   if (flags.json) {
     console.log(JSON.stringify({ ...report, valid: passed, diagnostics: allDiags }, null, 2));
-  } else {
+  } else if (!flags.github) {
     for (const s of report.skills) {
       console.log(
         `\n[${s.valid ? "PASS" : "FAIL"}] ${s.skillName} (${s.metrics.fileCount} files, ${s.metrics.totalBytes}B, ~${s.metrics.estimatedMetadataTokens} meta / ~${s.metrics.estimatedBodyTokens} body tokens)`
@@ -265,7 +289,13 @@ async function main(): Promise<void> {
   const command = args[0]!;
   const { positionals, flags, headersList } = parseFlags(args.slice(1));
   const headers = parseHeaders(headersList);
-  const timeoutMs = parseTimeoutFlag(flags.timeout);
+  const project = loadProjectConfig(
+    ".",
+    typeof flags["config-file"] === "string" ? flags["config-file"] : undefined
+  );
+  const timeoutMs = parseTimeoutFlag(flags.timeout) ?? project.config.timeoutMs;
+  const activePolicy =
+    typeof flags.policy === "string" ? loadPolicy(flags.policy) : project.resolvedPolicy;
 
   if (flags.help) {
     printHelp();
@@ -318,7 +348,7 @@ async function main(): Promise<void> {
 
   if (command === "lint") {
     const target = positionals[0] ?? ".";
-    const passed = runLintOnce(target, flags);
+    const passed = runLintOnce(target, flags, project);
     if (flags.watch) {
       console.log(`\nWatching ${path.resolve(target)} for changes...`);
       let timer: NodeJS.Timeout | undefined;
@@ -326,7 +356,7 @@ async function main(): Promise<void> {
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
           console.log("\n--- Re-linting ---");
-          runLintOnce(target, { ...flags, fix: false });
+          runLintOnce(target, { ...flags, fix: false }, project);
         }, 150);
       });
       await new Promise(() => undefined);
@@ -363,24 +393,29 @@ async function main(): Promise<void> {
     const report = await auditMcpFleet({
       configPath,
       timeoutMs,
-      policy: typeof flags.policy === "string" ? loadPolicy(flags.policy) : undefined,
+      policy: activePolicy,
       lockfileOut: typeof flags.lock === "string" ? flags.lock : undefined,
       verifyLockfilePath: typeof flags.verify === "string" ? flags.verify : undefined,
-      failOnCollision: Boolean(flags["fail-on-collision"]),
+      failOnCollision: Boolean(flags["fail-on-collision"] || project.config.failOnCollision),
       maxFleetMetadataTokens:
-        typeof flags["max-meta-tokens"] === "string" ? Number(flags["max-meta-tokens"]) : 2000,
+        typeof flags["max-meta-tokens"] === "string"
+          ? Number(flags["max-meta-tokens"])
+          : project.config.maxFleetMetadataTokens ?? 2000,
       checkRugPullDoubleRead: Boolean(flags["double-read"]),
     });
 
-    writeReports("sep2640-audit", report.diagnostics, flags);
+    const finalDiags = applyRuleOverrides(report.diagnostics, project.config.rules);
+    const passed = report.passed && finalDiags.every((d) => d.severity !== "error");
+
+    writeReports("sep2640-audit", finalDiags, flags);
 
     if (flags.json) {
-      console.log(JSON.stringify(report, null, 2));
+      console.log(JSON.stringify({ ...report, passed, diagnostics: finalDiags }, null, 2));
     } else if (flags.markdown) {
       process.stdout.write(formatFleetAuditMarkdown(report));
-    } else {
+    } else if (!flags.github) {
       console.log(
-        `[${report.passed ? "PASS" : "FAIL"}] Audited ${report.serversChecked} MCP server(s) from ${report.source} (${report.serversWithSkills} with skills, ${report.totalSkills} skills, ~${report.totalMetadataTokens} startup meta tokens, ${report.collisions.length} collision(s), ${report.durationMs}ms)`
+        `[${passed ? "PASS" : "FAIL"}] Audited ${report.serversChecked} MCP server(s) from ${report.source} (${report.serversWithSkills} with skills, ${report.totalSkills} skills, ~${report.totalMetadataTokens} startup meta tokens, ${report.collisions.length} collision(s), ${report.durationMs}ms)`
       );
       for (const s of report.servers) {
         const tag = !s.reachable
@@ -394,12 +429,12 @@ async function main(): Promise<void> {
           `  [${tag}] ${s.name} (${s.transport}) — ${s.skillsCount} skill(s), ~${s.metadataTokens} meta tokens, directoryRead=${s.directoryReadDeclared}`
         );
       }
-      if (report.diagnostics.length > 0) {
+      if (finalDiags.length > 0) {
         console.log("\nDiagnostics:");
-        console.log(formatDiagnosticsTerminal(report.diagnostics));
+        console.log(formatDiagnosticsTerminal(finalDiags));
       }
     }
-    process.exit(report.passed ? 0 : 1);
+    process.exit(passed ? 0 : 1);
   }
 
   if (command === "manifest") {
@@ -452,7 +487,7 @@ async function main(): Promise<void> {
       console.log(JSON.stringify(diff, null, 2));
     } else if (flags.markdown) {
       process.stdout.write(formatLockfileDiffMarkdown(diff));
-    } else {
+    } else if (!flags.github) {
       console.log(
         diff.clean
           ? `[PASS] Verified ${Object.keys(actual.skills).length} skill(s) against ${lockPath}`
@@ -496,18 +531,20 @@ async function main(): Promise<void> {
       checkRugPullDoubleRead: Boolean(flags["double-read"]),
     });
 
-    const allDiags = [...report.diagnostics];
+    let allDiags = [...report.diagnostics];
     let passed = report.passed;
-    if (typeof flags.policy === "string") {
-      const policyRes = evaluatePolicyOnProbe(report, loadPolicy(flags.policy));
+    if (activePolicy) {
+      const policyRes = evaluatePolicyOnProbe(report, activePolicy);
       allDiags.push(...policyRes.diagnostics);
       passed = passed && policyRes.passed;
     }
+    allDiags = applyRuleOverrides(allDiags, project.config.rules);
+    passed = passed && allDiags.every((d) => d.severity !== "error");
 
     writeReports("sep2640-probe", allDiags, flags, report.checks);
     if (flags.json) {
       console.log(JSON.stringify({ ...report, passed, diagnostics: allDiags }, null, 2));
-    } else {
+    } else if (!flags.github) {
       const proto = report.protocolVersion ? `, ${report.discoveryMethod ?? "mcp"} ${report.protocolVersion}` : "";
       console.log(
         `[${passed ? "PASS" : "FAIL"}] Probed ${report.target} (${report.skillsDiscovered} skills${proto}, ${report.durationMs}ms)`
@@ -531,29 +568,29 @@ async function main(): Promise<void> {
       console.error('Usage: sep2640 pull <url> | --stdio "<cmd>" --out <dir>');
       process.exit(2);
     }
-    const policy = typeof flags.policy === "string" ? loadPolicy(flags.policy) : undefined;
     const report = await pullSkills({
       url,
       stdioCommand,
       outDir,
       headers,
       timeoutMs,
-      policy,
+      policy: activePolicy,
       lockfileOut: typeof flags.lockfile === "string" ? flags.lockfile : undefined,
     });
 
-    const allDiags = [...report.diagnostics];
+    let allDiags = [...report.diagnostics];
     let passed = report.passed;
-    if (policy && report.lintReport) {
-      const policyRes = evaluatePolicyOnLint(report.lintReport, policy);
+    if (activePolicy && report.lintReport) {
+      const policyRes = evaluatePolicyOnLint(report.lintReport, activePolicy);
       allDiags.push(...policyRes.diagnostics);
       passed = passed && policyRes.passed;
     }
+    allDiags = applyRuleOverrides(allDiags, project.config.rules);
 
     writeReports("sep2640-pull", allDiags, flags);
     if (flags.json) {
       console.log(JSON.stringify({ ...report, passed, diagnostics: allDiags }, null, 2));
-    } else {
+    } else if (!flags.github) {
       console.log(
         `[${passed ? "PASS" : "FAIL"}] Pulled ${report.skillsPulled.length} verified skill(s) from ${report.target} -> ${report.outDir}`
       );

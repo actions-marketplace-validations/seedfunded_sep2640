@@ -2,6 +2,7 @@
  * CI Reporters: SARIF 2.1.0, JUnit XML, and Terminal formatter.
  */
 
+import { lookupRule } from "./rules.js";
 import { SEP2640_CLI_VERSION, type Diagnostic, type ProbeCheck } from "./types.js";
 
 function xmlEscape(text: string): string {
@@ -34,12 +35,15 @@ export function toSarif(
   for (const d of diagnostics) {
     const existing = rulesMap.get(d.ruleId);
     const score = sarifScore(d);
+    const catalogDoc = lookupRule(d.ruleId);
     if (!existing) {
       rulesMap.set(d.ruleId, {
         id: d.ruleId,
         name: d.ruleId,
-        shortDescription: { text: d.message },
-        ...(d.hint ? { fullDescription: { text: d.hint } } : {}),
+        shortDescription: { text: catalogDoc?.summary ?? d.message },
+        ...(catalogDoc?.remediation || d.hint
+          ? { fullDescription: { text: catalogDoc?.remediation ?? d.hint } }
+          : {}),
         defaultConfiguration: { level: sarifLevel(d.severity) },
         properties: {
           tags: ["sep-2640", "mcp", "agent-skills", d.category],
@@ -133,6 +137,29 @@ export function diagnosticsToJunitXml(
     "</testsuite>",
     "",
   ].join("\n");
+}
+
+function escapeGitHubAnnotation(value: string): string {
+  return value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+
+/**
+ * Formats diagnostics as native GitHub Actions workflow commands (`::error`, `::warning`, `::notice`)
+ * so PR diffs display inline annotations directly on offending SKILL.md lines.
+ */
+export function formatDiagnosticsGitHub(diagnostics: Diagnostic[]): string {
+  return diagnostics
+    .map((d) => {
+      const cmd = d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "notice";
+      const props: string[] = [];
+      if (d.file) props.push(`file=${escapeGitHubAnnotation(d.file)}`);
+      if (d.line) props.push(`line=${d.line}`);
+      if (d.column) props.push(`col=${d.column}`);
+      props.push(`title=${escapeGitHubAnnotation(d.ruleId)}`);
+      const msg = escapeGitHubAnnotation(d.hint ? `${d.message} (${d.hint})` : d.message);
+      return `::${cmd} ${props.join(",")}::${msg}`;
+    })
+    .join("\n");
 }
 
 export function formatDiagnosticsTerminal(diagnostics: Diagnostic[]): string {

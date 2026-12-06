@@ -133,6 +133,14 @@ export const RULE_CATALOG: readonly RuleDoc[] = [
     specRef: "Agent Skills: allowed-tools field",
   },
   {
+    id: "SPEC016",
+    category: "spec",
+    defaultSeverity: "warning",
+    summary: "Unclosed Markdown fenced code block detected in SKILL.md.",
+    remediation: "Close every opening ``` or ~~~ fence so downstream sections are not swallowed as code.",
+    specRef: "Agent Skills: Body content",
+  },
+  {
     id: "LIMIT001",
     category: "limits",
     defaultSeverity: "error",
