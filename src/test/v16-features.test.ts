@@ -5,9 +5,14 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import {
   auditMcpFleet,
+  buildSkillBundle,
+  createDefaultProjectConfig,
   createSkillsFetchHandler,
   evaluatePolicyOnProbe,
   getPolicyPreset,
+  lintSkillDirectory,
+  loadProjectConfig,
+  runDoctor,
   scaffoldSkill,
   validatePolicyObject,
   type ProbeReport,
@@ -125,5 +130,48 @@ describe("sep2640 Phase 2 hardening & zero-port Fetch handler", () => {
     };
     assert.equal(json.result?.skills?.length, 1);
     assert.equal(json.result?.skills?.[0]?.frontmatter.name, "web-skill");
+  });
+
+  it("guards against symlink cycles in lintSkillDirectory and buildSkillBundle without stack overflow", async () => {
+    const dir = makeTmpDir("sep2640-symlink-cycle-");
+    const { skillDir } = scaffoldSkill({ name: "cycle-skill", targetDir: dir });
+    const loopPath = path.join(skillDir, "references", "loop");
+    try {
+      fs.symlinkSync(skillDir, loopPath, "dir");
+    } catch {
+      // Skip on Windows environments without symlink privileges
+      return;
+    }
+
+    const lintReport = lintSkillDirectory(skillDir);
+    assert.equal(lintReport.valid, false);
+    assert.equal(
+      lintReport.diagnostics.some((d) => d.ruleId === "SEC006" && d.message.includes("cycle")),
+      true
+    );
+
+    await assert.rejects(buildSkillBundle(skillDir), /Symlink cycle detected/);
+  });
+
+  it("applies sep2640.config.json ignoreSkills in runDoctor and round-trips createDefaultProjectConfig", () => {
+    const dir = makeTmpDir("sep2640-doctor-cfg-");
+    scaffoldSkill({ name: "good-skill", targetDir: path.join(dir, "skills") });
+    const badDir = path.join(dir, "skills", "ignored-draft");
+    fs.mkdirSync(badDir, { recursive: true });
+    fs.writeFileSync(path.join(badDir, "SKILL.md"), "not valid frontmatter", "utf8");
+
+    const cfg = createDefaultProjectConfig("strict");
+    cfg.ignoreSkills = ["ignored-draft"];
+    fs.writeFileSync(path.join(dir, "sep2640.config.json"), JSON.stringify(cfg, null, 2), "utf8");
+
+    const loaded = loadProjectConfig(dir);
+    assert.equal(loaded.config.policy, "strict");
+    assert.deepEqual(loaded.config.ignoreSkills, ["ignored-draft"]);
+
+    const doc = runDoctor(dir);
+    assert.equal(doc.passed, true);
+    const localCheck = doc.checks.find((c) => c.id === "local-skills");
+    assert.equal(localCheck?.status, "pass");
+    assert.ok(localCheck?.detail.includes("Checked 1 skill(s)"));
   });
 });
