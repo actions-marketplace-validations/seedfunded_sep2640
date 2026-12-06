@@ -10,6 +10,7 @@ import path from "node:path";
 import { ALL_CHAOS_FAULTS, startChaosSkillsServer, startStdioSkillsServer } from "./chaos.js";
 import {
   applyRuleOverrides,
+  createDefaultProjectConfig,
   loadProjectConfig,
   type LoadedProjectConfig,
 } from "./config.js";
@@ -269,7 +270,9 @@ function runLintOnce(
       console.log(formatDiagnosticsTerminal(policyDiags));
     }
     console.log(
-      `\nChecked ${report.skillsChecked} skill(s): ${report.errorCount} error(s), ${report.warningCount} warning(s), ${policyDiags.length} policy violation(s).`
+      report.skillsChecked === 0
+        ? `\nNo SKILL.md directories found under "${target}". Run \`sep2640 init <name>\` to scaffold a skill.`
+        : `\nChecked ${report.skillsChecked} skill(s): ${report.errorCount} error(s), ${report.warningCount} warning(s), ${policyDiags.length} policy violation(s).`
     );
   }
   return passed;
@@ -362,6 +365,24 @@ async function main(): Promise<void> {
       await new Promise(() => undefined);
     }
     process.exit(passed ? 0 : 1);
+  }
+
+  if (command === "config") {
+    const sub = positionals[0] ?? "init";
+    if (sub !== "init") {
+      console.error(
+        `Unknown config subcommand: ${sub}. Use: sep2640 config init [--preset standard|strict|enterprise] [--out sep2640.config.json]`
+      );
+      process.exit(2);
+    }
+    const rawPreset = typeof flags.preset === "string" ? flags.preset : "standard";
+    const preset: PolicyPresetName =
+      rawPreset === "strict" || rawPreset === "enterprise" ? rawPreset : "standard";
+    const outPath = typeof flags.out === "string" ? flags.out : "sep2640.config.json";
+    const cfg = createDefaultProjectConfig(preset);
+    fs.writeFileSync(outPath, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+    console.log(`Created ${preset} sep2640 project config at ${outPath}`);
+    return;
   }
 
   if (command === "policy") {

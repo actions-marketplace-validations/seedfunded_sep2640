@@ -66,6 +66,20 @@ function validateConfigObject(raw: unknown, sourceLabel: string): Sep2640Config 
   return obj as Sep2640Config;
 }
 
+export function createDefaultProjectConfig(
+  preset: PolicyPresetName = "standard"
+): Sep2640Config {
+  return {
+    policy: preset,
+    strict: preset !== "standard",
+    timeoutMs: 10_000,
+    maxFleetMetadataTokens: 2000,
+    failOnCollision: preset !== "standard",
+    ignoreSkills: [],
+    rules: {},
+  };
+}
+
 export function resolveConfigPolicy(
   policy: Sep2640Config["policy"],
   baseDir: string

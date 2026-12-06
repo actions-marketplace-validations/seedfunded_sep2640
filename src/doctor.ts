@@ -43,15 +43,16 @@ export function runDoctor(rootDir: string = "."): DoctorReport {
   });
 
   // 1b. Project config (sep2640.config.json or package.json#sep2640)
+  let loadedConfig: ReturnType<typeof loadProjectConfig> | undefined;
   try {
-    const loadedCfg = loadProjectConfig(cwd);
-    if (loadedCfg.source) {
-      const ruleCount = Object.keys(loadedCfg.config.rules ?? {}).length;
+    loadedConfig = loadProjectConfig(cwd);
+    if (loadedConfig.source) {
+      const ruleCount = Object.keys(loadedConfig.config.rules ?? {}).length;
       checks.push({
         id: "project-config",
-        label: `Project config (${path.basename(loadedCfg.source)})`,
+        label: `Project config (${path.basename(loadedConfig.source)})`,
         status: "pass",
-        detail: `Loaded (${ruleCount} rule override(s), strict=${Boolean(loadedCfg.config.strict)}).`,
+        detail: `Loaded (${ruleCount} rule override(s), strict=${Boolean(loadedConfig.config.strict)}).`,
       });
     } else {
       checks.push({
@@ -185,7 +186,11 @@ export function runDoctor(rootDir: string = "."): DoctorReport {
       detail: "No local SKILL.md directories found in ./, ./skills, or ./.claude/skills.",
     });
   } else {
-    const lint = lintPath(checkedDir);
+    const lint = lintPath(checkedDir, {
+      strict: loadedConfig?.config.strict,
+      rules: loadedConfig?.config.rules,
+      ignoreSkills: loadedConfig?.config.ignoreSkills,
+    });
     const rel = path.relative(cwd, checkedDir) || ".";
     checks.push({
       id: "local-skills",
