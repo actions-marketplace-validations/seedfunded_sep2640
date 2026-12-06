@@ -2,6 +2,20 @@
 
 All notable changes to `sep2640` will be documented in this file.
 
+## [1.5.0] - 2026-12-06
+
+### Added
+- **Project Configuration & Rule Override Pipeline (`src/config.ts`):** Auto-loads `sep2640.config.json` or `"sep2640"` from `package.json` (override with `--config-file`) supporting policy presets/paths/inline objects, per-rule severity overrides (`"off" | "info" | "warning" | "error"`), `strict`, `timeoutMs`, `ignoreSkills`, and fleet thresholds.
+- **Extensible Linter Plugin API (`LintRulePlugin` & `SkillLintContext` in `src/lint.ts`):** Programmatic callers can register custom organization/domain lint rules via `LintOptions.customRules`.
+- **Safe Inline Suppressions (`<!-- sep2640-disable RULE -->` / `<!-- sep2640-disable-next-line RULE -->`):** Allows authors to suppress non-critical warnings per line or per file while refusing to let untrusted `SKILL.md` files silence critical security rules (`SEC001`, `SEC006`, `WIRE015`–`WIRE018`).
+- **Unclosed Markdown Code Fence Detection (`SPEC016`):** Flags unclosed ` ``` ` / `~~~` fences in `SKILL.md` that corrupt agent instruction parsing.
+- **GitHub Actions Native Annotations (`--github`, `formatDiagnosticsGitHub`):** Emits `::error`, `::warning`, and `::notice` annotations directly on offending `SKILL.md` lines in PR diffs, and enriches SARIF rules from `RULE_CATALOG`.
+- **Lockfile Composition Helper (`mergeLockfiles` in `src/lockfile.ts`):** Cleanly combines multiple single-server lockfiles into a unified fleet lockfile.
+
+### Fixed
+- **Unified Cross-Server URI Scanner (`src/security.ts`, `src/lint.ts`):** Deduplicated `extractCrossServerUris` and updated shared `scanCrossServerUris` to skip fenced code blocks so remote `probe` no longer emits false-positive `SEC003` warnings on Markdown examples.
+- **Actionable HTTP Auth & Endpoint Diagnostics (`HttpTransportError` in `src/transport.ts`, `src/probe.ts`):** Preserves HTTP status and `WWW-Authenticate` headers so `probe` provides targeted remediation hints for `401`/`403` (Bearer/OAuth), `404` (missing `/mcp` path), and `405` (Streamable HTTP POST).
+
 ## [1.4.1] - 2026-12-04
 
 ### Fixed

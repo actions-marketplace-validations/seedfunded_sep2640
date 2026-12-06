@@ -38,8 +38,9 @@ npx sep2640 policy init --preset strict --out sep2640.policy.json
 npx sep2640 doctor
 npx sep2640 explain SEC005
 
-# Lint, auto-fix, or watch local skills with org policy & SARIF 2.1.0 output
+# Lint, auto-fix, or watch local skills with org policy, project config & SARIF/GitHub Actions output
 npx sep2640 lint ./skills --fix --strict --policy sep2640.policy.json --sarif sep2640.sarif
+npx sep2640 lint ./skills --github
 npx sep2640 lint ./skills --watch
 
 # Serve any local skills folder over SEP-2640 (HTTP with live --watch or stdio)
