@@ -14,6 +14,7 @@ import { scanRemoteSkillInMemory } from "./security.js";
 import {
   createHttpTransport,
   createStdioTransport,
+  HttpTransportError,
   type JsonRpcResponse,
   type McpTransport,
 } from "./transport.js";
@@ -789,11 +790,24 @@ export async function probeSkillsServer(options: ProbeOptions): Promise<ProbeRep
       durationMs: Math.round(performance.now() - started),
     };
   } catch (err) {
+    let hint: string | undefined;
+    if (err instanceof HttpTransportError) {
+      if (err.status === 401 || err.status === 403) {
+        hint = err.wwwAuthenticate
+          ? `Server returned HTTP ${err.status} (WWW-Authenticate: ${err.wwwAuthenticate}). Pass credentials via --header "Authorization: Bearer <token>" or configure OAuth.`
+          : `Server returned HTTP ${err.status}. Pass an API key or bearer token via --header "Authorization: Bearer <token>".`;
+      } else if (err.status === 404) {
+        hint = "Endpoint returned 404 Not Found. Verify the MCP Streamable HTTP path (often ends in /mcp).";
+      } else if (err.status === 405) {
+        hint = "Endpoint returned 405 Method Not Allowed for POST. Confirm the URL supports MCP Streamable HTTP POST requests.";
+      }
+    }
     diagnostics.push({
       ruleId: "WIRE000",
       severity: "error",
       category: "wire",
       message: `Failed to initialize MCP session: ${err instanceof Error ? err.message : String(err)}`,
+      hint,
     });
     checks.push({
       id: "capabilities",

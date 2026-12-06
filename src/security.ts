@@ -94,8 +94,14 @@ export function scanCrossServerUris(
   const diagnostics: Diagnostic[] = [];
   const lines = markdown.split(/\r?\n/);
   const uriRegex = /\b(?:skill|mcp):\/\/[^\s`'")>\]]+/g;
+  let inFence = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
     let m: RegExpExecArray | null;
     uriRegex.lastIndex = 0;
     while ((m = uriRegex.exec(line)) !== null) {

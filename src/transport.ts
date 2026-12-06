@@ -16,6 +16,30 @@ export interface JsonRpcResponse<T = unknown> {
   error?: { code: number; message: string; data?: unknown };
 }
 
+export class HttpTransportError extends Error {
+  readonly status: number;
+  readonly statusText: string;
+  readonly method: string;
+  readonly wwwAuthenticate?: string;
+  readonly bodySnippet?: string;
+
+  constructor(params: {
+    status: number;
+    statusText: string;
+    method: string;
+    wwwAuthenticate?: string;
+    bodySnippet?: string;
+  }) {
+    super(`HTTP ${params.status} ${params.statusText} from ${params.method}`);
+    this.name = "HttpTransportError";
+    this.status = params.status;
+    this.statusText = params.statusText;
+    this.method = params.method;
+    this.wwwAuthenticate = params.wwwAuthenticate;
+    this.bodySnippet = params.bodySnippet;
+  }
+}
+
 export interface McpTransport {
   readonly kind: "http" | "stdio";
   setProtocolMode(mode: "2026-07-28" | "2025-11-25", negotiatedVersion?: string): void;
@@ -114,7 +138,14 @@ export function createHttpTransport(options: {
       }
 
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status} ${res.statusText} from ${method}`);
+        const errBody = await res.text().catch(() => "");
+        throw new HttpTransportError({
+          status: res.status,
+          statusText: res.statusText,
+          method,
+          wwwAuthenticate: res.headers.get("www-authenticate") ?? undefined,
+          bodySnippet: errBody.trim().slice(0, 240) || undefined,
+        });
       }
 
       const contentType = res.headers.get("content-type") ?? "";
