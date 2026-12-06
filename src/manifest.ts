@@ -10,12 +10,14 @@ import path from "node:path";
 import { sha256Digest } from "./crypto.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
 import { isPathInside } from "./fs-utils.js";
-import type {
-  CacheScope,
-  DirectoryEntry,
-  ListSkillsResult,
-  SkillEntry,
-  SkillResource,
+import {
+  SEP2640_MAX_BYTES,
+  SEP2640_MAX_FILES,
+  type CacheScope,
+  type DirectoryEntry,
+  type ListSkillsResult,
+  type SkillEntry,
+  type SkillResource,
 } from "./types.js";
 
 const IGNORED_NAMES = new Set([
@@ -80,6 +82,8 @@ export interface BuildManifestOptions {
   ttlMs?: number;
   cacheScope?: CacheScope;
   includeHidden?: boolean;
+  /** Enforce SEP-2640 512-file / 16 MiB limits during bundle compilation (default: true). */
+  enforceLimits?: boolean;
 }
 
 export interface CompiledSkillBundle {
@@ -148,10 +152,13 @@ export async function buildSkillBundle(
   const scheme = options.scheme ?? "skill";
   const prefix = options.uriPrefix ? `${options.uriPrefix.replace(/^\/+|\/+$/g, "")}/` : "";
   const rootUri = `${scheme}://${prefix}${encodeURIComponent(skillName)}`;
+  const enforceLimits = options.enforceLimits ?? true;
 
   const resources: SkillResource[] = [];
   const files = new Map<string, { absPath: string; bytes: Uint8Array; mimeType: string }>();
   const directories = new Map<string, DirectoryEntry[]>();
+  const visitedDirs = new Set<string>([resolvedRoot]);
+  let totalBytes = 0;
 
   async function walk(currentDir: string, relDir: string): Promise<void> {
     const dirUri = relDir ? `${rootUri}/${encodeUriPath(relDir)}` : rootUri;
@@ -165,7 +172,12 @@ export async function buildSkillBundle(
       if (!options.includeHidden && dirent.name.startsWith(".")) continue;
 
       const absPath = path.join(currentDir, dirent.name);
-      const realPath = fs.realpathSync(absPath);
+      let realPath: string;
+      try {
+        realPath = fs.realpathSync(absPath);
+      } catch {
+        throw new Error(`Broken symlink in skill directory: ${absPath}`);
+      }
       if (!isPathInside(resolvedRoot, realPath)) {
         throw new Error(
           `Symlink escapes skill root: ${absPath} -> ${realPath}`
@@ -178,6 +190,10 @@ export async function buildSkillBundle(
 
       const stat = fs.statSync(realPath);
       if (stat.isDirectory()) {
+        if (visitedDirs.has(realPath)) {
+          throw new Error(`Symlink cycle detected in skill directory: ${absPath} -> ${realPath}`);
+        }
+        visitedDirs.add(realPath);
         directChildren.push({
           uri: entryUri,
           name: dirent.name,
@@ -185,8 +201,21 @@ export async function buildSkillBundle(
         });
         await walk(realPath, posixRel);
       } else if (stat.isFile()) {
+        if (enforceLimits) {
+          if (resources.length + 1 > SEP2640_MAX_FILES) {
+            throw new Error(
+              `Skill "${skillName}" exceeds SEP-2640 limit of ${SEP2640_MAX_FILES} files.`
+            );
+          }
+          if (totalBytes + stat.size > SEP2640_MAX_BYTES) {
+            throw new Error(
+              `Skill "${skillName}" exceeds SEP-2640 limit of ${SEP2640_MAX_BYTES} bytes (16 MiB).`
+            );
+          }
+        }
         const buf = fs.readFileSync(realPath);
         const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        totalBytes += bytes.byteLength;
         const digest = await sha256Digest(bytes);
         const mimeType = inferMimeType(realPath);
         resources.push({

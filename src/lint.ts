@@ -188,6 +188,7 @@ export function lintSkillDirectory(
   let fileCount = 0;
   let totalBytes = 0;
   const allRelativeFiles = new Set<string>();
+  const visitedDirs = new Set<string>([realRoot]);
 
   function walk(currentDir: string, relDir: string): void {
     const entries = fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
@@ -230,6 +231,19 @@ export function lintSkillDirectory(
 
       const stat = fs.statSync(realPath);
       if (stat.isDirectory()) {
+        if (visitedDirs.has(realPath)) {
+          diagnostics.push({
+            ruleId: "SEC006",
+            severity: "error",
+            category: "security",
+            message: `Symlink cycle detected at "${relPath}".`,
+            file: relPath,
+            hint: "Remove cyclic directory symlinks inside the skill directory.",
+            specRef: "SEP-2640: Security Considerations",
+          });
+          continue;
+        }
+        visitedDirs.add(realPath);
         walk(realPath, relPath);
       } else if (stat.isFile()) {
         fileCount++;
@@ -793,6 +807,7 @@ function quoteNonStringMetadataInFrontmatter(content: string): { text: string; c
 export function fixSkillDirectory(skillDir: string): AutoFixReport {
   const realRoot = fs.realpathSync(path.resolve(skillDir));
   const changes: AutoFixChange[] = [];
+  const visitedDirs = new Set<string>([realRoot]);
 
   function walk(currentDir: string, relDir: string): void {
     const entries = fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
@@ -811,6 +826,8 @@ export function fixSkillDirectory(skillDir: string): AutoFixReport {
       if (!isPathInside(realRoot, realPath)) continue;
       const stat = fs.statSync(realPath);
       if (stat.isDirectory()) {
+        if (visitedDirs.has(realPath)) continue;
+        visitedDirs.add(realPath);
         walk(realPath, relPath);
       } else if (stat.isFile()) {
         const ext = path.extname(dirent.name).toLowerCase();
